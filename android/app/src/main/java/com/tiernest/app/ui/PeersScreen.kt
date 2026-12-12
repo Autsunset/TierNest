@@ -21,16 +21,27 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.tiernest.app.Dashboard
 import com.tiernest.app.data.*
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable fun PeersScreen(state: Dashboard) {
+@Composable fun PeersScreen(peers: List<Peer>, cidr: String, active: Boolean) {
     var view by rememberSaveable { mutableIntStateOf(0) }
     var selected by remember { mutableStateOf<Peer?>(null) }
-    val sorted = remember(state.peers) { state.peers.sortedBy { it.hops ?: Int.MAX_VALUE } }
-    val topology = remember(state.peers, state.cidr) { TopologyBuilder.build(state.peers, state.cidr) }
-    val counts = remember(sorted) { Triple(sorted.count { it.hops == 1 }, sorted.count { (it.hops ?: 0) > 1 }, sorted.flatMap { it.subnets }.distinct().size) }
+    val sorted by remember(peers) { lazy { peers.sortedBy { it.hops ?: Int.MAX_VALUE } } }
+    val topology by remember(peers, cidr) { lazy { TopologyBuilder.build(peers, cidr) } }
+    val counts = remember(peers) {
+        var direct = 0
+        var multiHop = 0
+        val subnets = mutableSetOf<String>()
+        for (peer in peers) {
+            when {
+                peer.hops == 1 -> direct++
+                (peer.hops ?: 0) > 1 -> multiHop++
+            }
+            subnets.addAll(peer.subnets)
+        }
+        Triple(direct, multiHop, subnets.size)
+    }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { SettingsHeader("网络节点", "NETWORK NODES") }
         item {
@@ -41,9 +52,9 @@ import com.tiernest.app.data.*
             }
         }
         item { ChoiceStrip(listOf("节点列表", "路由拓扑"), view, { view = it }, Modifier.fillMaxWidth()) }
-        if (sorted.isEmpty()) item { SettingsCard {
+        if (peers.isEmpty()) item { SettingsCard {
             Icon(Icons.Rounded.Hub, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
-            Text(if (state.active) "正在发现你的设备" else "连接后查看你的设备", style = MaterialTheme.typography.titleLarge)
+            Text(if (active) "正在发现你的设备" else "连接后查看你的设备", style = MaterialTheme.typography.titleLarge)
             SmallNote("连接建立后显示真实节点、下一跳和共享网段。")
         } } else if (view == 0) {
             items(sorted) { peer -> PeerCard(peer, onClick = { selected = peer }) }
@@ -65,10 +76,10 @@ import com.tiernest.app.data.*
             }
             items(topology.warnings) { SmallNote(it) }
         }
-        if (sorted.isNotEmpty()) item { SmallNote("多跳节点的 RTT 是到下一跳的时延，完整路径可能更长。") }
+        if (peers.isNotEmpty()) item { SmallNote("多跳节点的 RTT 是到下一跳的时延，完整路径可能更长。") }
     }
     selected?.let { original ->
-        val current = state.peers.firstOrNull { if (original.id.isNotBlank()) it.id == original.id else it.name == original.name && it.ipv4 == original.ipv4 }
+        val current = peers.firstOrNull { if (original.id.isNotBlank()) it.id == original.id else it.name == original.name && it.ipv4 == original.ipv4 }
         val peer = current ?: original
         ModalBottomSheet(onDismissRequest = { selected = null }) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -120,10 +131,12 @@ private fun pathLabel(peer: Peer) = when (peer.hops) { 0 -> "本机"; 1 -> "直�
     val color = MaterialTheme.colorScheme.outlineVariant
     Canvas(modifier.semantics { contentDescription = row.edge?.label.orEmpty() }) {
         val step = 20.dp.toPx()
-        row.rails.forEachIndexed { index, visible -> if (visible) {
-            val x = step * index + step / 2
+        var rail = row.rail
+        while (rail != null) {
+            val x = step * rail.column + step / 2
             drawLine(color, Offset(x, -12.dp.toPx()), Offset(x, size.height + 12.dp.toPx()), 1.5.dp.toPx())
-        } }
+            rail = rail.previous
+        }
         val x = size.width - step / 2
         val effect = if (row.edge?.dashed == true) PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx())) else null
         drawLine(color, Offset(x, -12.dp.toPx()), Offset(x, if (row.last) size.height / 2 else size.height + 12.dp.toPx()), 1.5.dp.toPx(), pathEffect = effect)

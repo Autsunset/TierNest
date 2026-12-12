@@ -32,15 +32,16 @@ class HomeDetector(private val app: TierNestApp) {
     /** One pass over the system networks per sample: physical IPv4 prefixes,
      * VPN presence and the underlay label share the same binder queries. */
     fun observe(): NetworkObservation {
-        val physical = mutableListOf<String>()
+        val physical = linkedSetOf<String>()
         val labels = LinkedHashSet<String>()
         var vpn = false
         for (network in cm.allNetworks) {
             val caps = cm.getNetworkCapabilities(network) ?: continue
             if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) vpn = true
             if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) continue
-            cm.getLinkProperties(network)?.linkAddresses.orEmpty().filter { it.address is Inet4Address }
-                .mapTo(physical) { "${it.address.hostAddress}/${it.prefixLength}" }
+            for (link in cm.getLinkProperties(network)?.linkAddresses.orEmpty()) {
+                if (link.address is Inet4Address) physical += "${link.address.hostAddress}/${link.prefixLength}"
+            }
             when {
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> labels += "Wi-Fi"
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> labels += "移动数据"
@@ -50,11 +51,14 @@ class HomeDetector(private val app: TierNestApp) {
         runCatching {
             // Hotspot downstreams are often absent from ConnectivityManager's
             // upstream Networks. They must still be excluded from overlay routes.
-            java.net.NetworkInterface.getNetworkInterfaces().toList().filter { iface -> iface.isUp && localInterface.matches(iface.name) }
-                .flatMap { iface -> iface.interfaceAddresses.filter { it.address is Inet4Address }
-                    .map { "${it.address.hostAddress}/${it.networkPrefixLength}" } }
-        }.onSuccess { physical += it }
-        return NetworkObservation(physical.distinct(), vpn, labels.joinToString(" / ").ifBlank { "未检测到物理网络" })
+            for (iface in java.net.NetworkInterface.getNetworkInterfaces()) {
+                if (!localInterface.matches(iface.name) || !iface.isUp) continue
+                for (link in iface.interfaceAddresses) {
+                    if (link.address is Inet4Address) physical += "${link.address.hostAddress}/${link.networkPrefixLength}"
+                }
+            }
+        }
+        return NetworkObservation(physical.toList(), vpn, labels.joinToString(" / ").ifBlank { "未检测到物理网络" })
     }
 
     fun physicalSignature(): String = cm.allNetworks.mapNotNull { network ->

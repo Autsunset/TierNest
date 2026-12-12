@@ -31,13 +31,13 @@ TierNest 是社区项目，与 EasyTier 上游没有官方隶属关系。
 
 | | 独立 App | Root 模块（已停止发布） |
 | --- | --- | --- |
-| 当前版本 | 0.2.0-rc08（候选版） | 1.1.0（最终版） |
+| 当前版本 | 0.2.0-rc09（候选版） | 1.1.0（最终版） |
 | 发布状态 | 持续更新（候选版） | 不再提供新版本 |
 | 系统要求 | Android 8.0+ | arm64 Root 设备 |
 | 支持架构 | VPN：arm64 / x86_64；Root：arm64 | arm64 通用 ZIP |
 | 管理入口 | App 界面（含快捷磁贴、前台通知） | KernelSU WebUI |
 
-rc08 的维护者签名 APK、源码归档与校验文件见 [Releases](https://github.com/Autsunset/TierNest/releases)；实体手机 GPU 性能与功耗验收仍待完成。
+rc09 优化多节点拓扑、状态采样与路由计算。维护者签名 APK、源码归档与校验文件见 [Releases](https://github.com/Autsunset/TierNest/releases)。实体手机 GPU 性能与功耗验收仍待完成。
 
 ## 运行模式
 

@@ -1,10 +1,10 @@
 # TierNest Android App
 
-**0.2.0-rc08 候选版** · Android 8.0+ · Kotlin / Jetpack Compose · EasyTier 2.7.0
+**0.2.0-rc09 候选版** · Android 8.0+ · Kotlin / Jetpack Compose · EasyTier 2.7.0
 
 独立组网 App，可在首页选择 **VPN 模式**或 **Root 模式**。不需要先刷入模块。
 新安装默认 VPN；从早期 Root 版升级保留原模式、TOML、主题和运行偏好。
-本次为 UI 候选版更新，维护者签名包见 Releases；候选标记保留到实体设备验收完成。
+本次优化节点拓扑、路由计算、采样和界面绘制。维护者签名包见 Releases，候选标记保留到实体设备验收完成。
 
 Root 二进制与 VPN 库统一使用固定提交的 EasyTier 2.7.0，上游将其标为预发布版。
 版本、源码提交与官方包/二进制 SHA-256 记录在 `scripts/easytier-release.conf`；
@@ -210,8 +210,8 @@ sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
 ```
 
 脚本运行 Root 回归、JVM 测试、Lint、双架构 VPN 源码编译和 R8 优化构建。
-CI 模式输出 `dist/TierNest-CI-v0.2.0-rc08-ci.apk`；维护者发布模式输出
-`dist/TierNest-App-v0.2.0-rc08.apk`。上游下载、Cargo 依赖、工具版本和
+CI 模式输出 `dist/TierNest-CI-v0.2.0-rc09-ci.apk`；维护者发布模式输出
+`dist/TierNest-App-v0.2.0-rc09.apk`。上游下载、Cargo 依赖、工具版本和
 Gradle 分发包校验值已固定。VPN 编译与修改说明见 [native/vpn](../native/vpn/README.md)。
 
 候选包采用 Release 优化且不可调试。维护者包保留已发布 APK 的签名身份，私钥现由
@@ -225,6 +225,9 @@ Gradle 分发包校验值已固定。VPN 编译与修改说明见 [native/vpn](.
 指定备份位置。导出的报告含 APK 校验值，用于匹配准确的映射；清理构建缓存不会删除它们。
 
 ## 验证范围
+
+rc09 已完成 135 项 JVM 测试、82 项发版脚本测试、Release Lint、签名及 APK 隐私与产物检查。
+2,000 组合成路由输入的接管与排除结果与 rc08 一致。
 
 rc08 已完成 127 项 JVM 测试、Release Lint 零错误、签名与 APK 隐私/产物检查。
 API 35 模拟器验证 CI 包覆盖升级、旧主题保留、主题切换/恢复、深色和大字体；

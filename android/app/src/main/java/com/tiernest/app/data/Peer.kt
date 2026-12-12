@@ -18,7 +18,11 @@ object PeerCodec {
             obj.optJSONArray("data") ?: obj.optJSONArray("routes")
                 ?: error("无法识别核心的节点响应")
         }
-        return (0 until array.length()).map { index ->
+        return decode(array)
+    }
+
+    fun decode(array: JSONArray): List<Peer> =
+        List(array.length()) { index ->
             val item = array.getJSONObject(index)
             Peer(
                 name = item.optString("hostname", "未命名节点"),
@@ -26,11 +30,18 @@ object PeerCodec {
                 hops = item.opt("path_len")?.toString()?.toIntOrNull()?.takeIf { it >= 0 },
                 latency = item.optDouble("next_hop_lat", Double.NaN).takeIf { it.isFinite() && it >= 0 },
                 nextHop = item.optString("next_hop_hostname", ""),
-                subnets = item.optString("proxy_cidrs", "").split(',').map { it.trim() }.filter { it.isNotEmpty() && it != "-" },
+                subnets = subnets(item.optString("proxy_cidrs", "")),
                 nextHopIpv4 = item.optString("next_hop_ipv4", ""), version = item.optString("version", ""),
                 id = item.optString("peer_id", ""), nextHopId = item.optString("next_hop_peer_id", ""),
-                protocols = item.optJSONArray("protocols")?.let { list -> (0 until list.length()).map { list.getString(it) } }.orEmpty(),
+                protocols = item.optJSONArray("protocols")?.let { list -> List(list.length()) { list.getString(it) } }.orEmpty(),
             )
         }
+
+    private fun subnets(value: String): List<String> {
+        if (',' !in value) {
+            val subnet = value.trim()
+            return if (subnet.isEmpty() || subnet == "-") emptyList() else listOf(subnet)
+        }
+        return value.split(',').mapNotNull { entry -> entry.trim().takeIf { it.isNotEmpty() && it != "-" } }
     }
 }
