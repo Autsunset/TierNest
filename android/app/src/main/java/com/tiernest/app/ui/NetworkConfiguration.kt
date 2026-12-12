@@ -35,10 +35,12 @@ private data class EndpointEdit(val kind: EndpointKind, val index: Int = -1, val
     var edit by remember { mutableStateOf<EndpointEdit?>(null) }
     val form = draft.form
     val scrollStates = ConfigTab.entries.map { rememberLazyListState() }
+    val peers by remember(form.peers) { lazy { form.peers.lines().filter { it.isNotBlank() } } }
+    val subnets by remember(form.subnets) { lazy { form.subnets.lines().filter { it.isNotBlank() } } }
     fun values(kind: EndpointKind) = when (kind) {
-        EndpointKind.PEER -> form.peers.lines().filter { it.isNotBlank() }
+        EndpointKind.PEER -> peers
         EndpointKind.LISTENER -> form.listeners
-        EndpointKind.SUBNET -> form.subnets.lines().filter { it.isNotBlank() }
+        EndpointKind.SUBNET -> subnets
     }
     fun setValues(kind: EndpointKind, list: List<String>) = model.editForm { when (kind) {
         EndpointKind.PEER -> it.copy(peers = list.joinToString("\n"))

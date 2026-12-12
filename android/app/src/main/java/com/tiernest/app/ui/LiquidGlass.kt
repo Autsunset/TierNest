@@ -51,9 +51,15 @@ fun LiquidBackground(modifier: Modifier = Modifier, content: @Composable () -> U
     val paint = rememberLiquidPaint()
     val colors = MaterialTheme.colorScheme
     val dark = LocalAppearance.current.dark
-    Box(modifier.background(colors.background).onGloballyPositioned {
+    val trackBounds = if (paint == null) Modifier else Modifier.onGloballyPositioned {
         backdrop.bounds = Rect(it.positionInRoot(), Size(it.size.width.toFloat(), it.size.height.toFloat()))
-    }.drawWithCache {
+    }
+    Box(modifier.background(colors.background).then(trackBounds).drawWithCache {
+        if (paint != null) {
+            paint.configure(size, 0f, 0f, dark, colors.background, colors.primary, colors.secondary)
+            paint.position(size, Offset.Zero)
+            return@drawWithCache onDrawBehind { drawRect(paint.brush) }
+        }
         val wash = Brush.radialGradient(
             listOf(colors.primary.copy(alpha = if (dark) 0.25f else 0.18f), Color.Transparent),
             center = Offset(size.width * 0.9f, size.height * 0.15f), radius = size.width)
@@ -61,16 +67,11 @@ fun LiquidBackground(modifier: Modifier = Modifier, content: @Composable () -> U
             listOf(colors.secondary.copy(alpha = 0.15f), Color.Transparent),
             center = Offset(0f, size.height * 0.8f), radius = size.width * 1.1f)
         onDrawBehind {
-            if (paint != null) {
-                paint.update(size, size, Offset.Zero, 0f, 0f, dark, colors.background, colors.primary, colors.secondary)
-                drawRect(paint.brush)
-            } else {
-                drawRect(wash)
-                drawRect(pool)
-                drawOval(colors.primary.copy(alpha = 0.07f),
-                    topLeft = Offset(size.width * 0.25f, -size.width * 0.45f),
-                    size = Size(size.width * 1.3f, size.width * 1.9f), style = Stroke(28.dp.toPx()))
-            }
+            drawRect(wash)
+            drawRect(pool)
+            drawOval(colors.primary.copy(alpha = 0.07f),
+                topLeft = Offset(size.width * 0.25f, -size.width * 0.45f),
+                size = Size(size.width * 1.3f, size.width * 1.9f), style = Stroke(28.dp.toPx()))
         }
     }) {
         CompositionLocalProvider(LocalLiquidBackdrop provides backdrop, content = content)
@@ -89,26 +90,30 @@ fun LiquidSurface(
     val backdrop = LocalLiquidBackdrop.current
     val paint = rememberLiquidPaint()
     var origin by remember { mutableStateOf(Offset.Zero) }
-    val rim = Brush.linearGradient(listOf(
-        Color.White.copy(alpha = if (dark) 0.38f else 0.95f),
-        colors.secondary.copy(alpha = if (dark) 0.16f else 0.22f),
-        Color.White.copy(alpha = if (dark) 0.08f else 0.36f),
-        Color.White.copy(alpha = if (dark) 0.26f else 0.8f)))
+    val trackOrigin = if (paint == null || backdrop == null) Modifier
+        else Modifier.onGloballyPositioned { origin = it.positionInRoot() }
+    val rim = remember(dark, colors.secondary) {
+        Brush.linearGradient(listOf(
+            Color.White.copy(alpha = if (dark) 0.38f else 0.95f),
+            colors.secondary.copy(alpha = if (dark) 0.16f else 0.22f),
+            Color.White.copy(alpha = if (dark) 0.08f else 0.36f),
+            Color.White.copy(alpha = if (dark) 0.26f else 0.8f)))
+    }
     Box(modifier
         .shadow(if (prominent) 12.dp else 5.dp, shape, clip = false,
             ambientColor = colors.secondary.copy(alpha = 0.12f), spotColor = Color.Black.copy(alpha = 0.10f))
         .clip(shape)
-        .onGloballyPositioned { origin = it.positionInRoot() }
+        .then(trackOrigin)
         .drawWithCache {
             val fallback = Brush.linearGradient(if (dark)
                 listOf(Color(0xFF2D454F).copy(alpha = 0.96f), colors.surface.copy(alpha = 0.96f))
             else listOf(Color.White.copy(alpha = 0.94f), colors.surface.copy(alpha = 0.88f)))
-            val corner = shape.topStart.toPx(size, this)
+            paint?.configure(size, shape.topStart.toPx(size, this), if (prominent) 0.54f else 0.76f,
+                dark, colors.background, colors.primary, colors.secondary)
             onDrawBehind {
                 val bounds = backdrop?.bounds
                 if (paint != null && bounds != null && !bounds.isEmpty) {
-                    paint.update(size, bounds.size, origin - bounds.topLeft, corner,
-                        if (prominent) 0.54f else 0.76f, dark, colors.background, colors.primary, colors.secondary)
+                    paint.position(bounds.size, origin - bounds.topLeft)
                     drawRect(paint.brush)
                 } else drawRect(fallback)
             }
@@ -119,8 +124,8 @@ fun LiquidSurface(
 
 private interface LiquidPaint {
     val brush: Brush
-    fun update(size: Size, viewport: Size, origin: Offset, radius: Float, frost: Float,
-        dark: Boolean, base: Color, accent: Color, secondary: Color)
+    fun configure(size: Size, radius: Float, frost: Float, dark: Boolean, base: Color, accent: Color, secondary: Color)
+    fun position(viewport: Size, origin: Offset)
 }
 
 @Composable
@@ -132,18 +137,29 @@ private fun rememberLiquidPaint(): LiquidPaint? = remember {
 private class Api33LiquidPaint : LiquidPaint {
     private val shader = RuntimeShader(LIQUID_SHADER)
     override val brush = ShaderBrush(shader)
+    private var lastViewport = Size.Zero
+    private var lastOrigin = Offset.Zero
 
-    override fun update(size: Size, viewport: Size, origin: Offset, radius: Float, frost: Float,
+    override fun configure(size: Size, radius: Float, frost: Float,
         dark: Boolean, base: Color, accent: Color, secondary: Color) {
         shader.setFloatUniform("extent", size.width, size.height)
-        shader.setFloatUniform("viewport", viewport.width.coerceAtLeast(1f), viewport.height.coerceAtLeast(1f))
-        shader.setFloatUniform("origin", origin.x, origin.y)
         shader.setFloatUniform("radius", radius)
         shader.setFloatUniform("frost", frost)
         shader.setFloatUniform("night", if (dark) 1f else 0f)
         shader.setColorUniform("base", base.toArgb())
         shader.setColorUniform("accent", accent.toArgb())
         shader.setColorUniform("secondary", secondary.toArgb())
+    }
+
+    override fun position(viewport: Size, origin: Offset) {
+        if (lastOrigin != origin || lastViewport == Size.Zero) {
+            shader.setFloatUniform("origin", origin.x, origin.y)
+            lastOrigin = origin
+        }
+        if (lastViewport != viewport || lastViewport == Size.Zero) {
+            shader.setFloatUniform("viewport", viewport.width.coerceAtLeast(1f), viewport.height.coerceAtLeast(1f))
+            lastViewport = viewport
+        }
     }
 }
 

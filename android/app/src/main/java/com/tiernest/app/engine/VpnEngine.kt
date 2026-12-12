@@ -9,16 +9,17 @@ import com.tiernest.app.data.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
 import org.json.JSONObject
 
-data class NativeSnapshot(val status: EngineStatus, val peersJson: String, val failed: Boolean = false)
+data class NativeSnapshot(val status: EngineStatus, val peers: JSONArray = JSONArray(), val failed: Boolean = false)
 
 object NativeSnapshotCodec {
     fun decode(text: String): NativeSnapshot {
         val data = JSONObject(text)
         return NativeSnapshot(EngineStatus(data.optBoolean("alive"), data.optString("cidr"),
             data.optLong("rx").coerceAtLeast(0), data.optLong("tx").coerceAtLeast(0)),
-            data.optJSONArray("peers")?.toString() ?: "[]", data.optBoolean("failed"))
+            data.optJSONArray("peers") ?: JSONArray(), data.optBoolean("failed"))
     }
 }
 
@@ -27,9 +28,10 @@ class VpnEngine(private val context: Context) {
     private var owner: String? = null
     private var started = false
     private var descriptor: ParcelFileDescriptor? = null
-    private var applied = ""
+    private var appliedAddress = ""
+    private var appliedRoutes = emptyList<String>()
     private var mtu = 1380
-    private var snapshot = NativeSnapshot(EngineStatus(), "[]")
+    private var snapshot = NativeSnapshot(EngineStatus())
 
     suspend fun start(config: String, nextOwner: String) = mutex.withLock {
         withContext(Dispatchers.IO) {
@@ -40,7 +42,6 @@ class VpnEngine(private val context: Context) {
             NativeVpn.validate(effective)
             NativeVpn.start(effective)
             started = true; owner = nextOwner
-            applied = ""
         }
     }
 
@@ -51,19 +52,21 @@ class VpnEngine(private val context: Context) {
         snapshot.status
     }
 
-    suspend fun peers(): String = mutex.withLock { snapshot.peersJson }
+    suspend fun peers(): List<Peer> {
+        val peers = mutex.withLock { snapshot.peers }
+        return withContext(Dispatchers.Default) { PeerCodec.decode(peers) }
+    }
 
     suspend fun sync(service: VpnService, routes: List<String>) = mutex.withLock {
         withContext(Dispatchers.IO + NonCancellable) {
             check(started && snapshot.status.alive) { "VPN 内核未运行" }
             val address = snapshot.status.cidr
+            if (descriptor != null && address == appliedAddress && routes == appliedRoutes) return@withContext
             check(RoutePlanner.cidr(address) != null) { "尚未取得 VPN 虚拟地址" }
-            check(routes.isNotEmpty() && routes.all { RoutePlanner.cidr(it)?.let(RoutePlanner::safe) == true }) { "没有可用的 VPN IPv4 路由" }
             // Joining/leaving a peer within an already routed virtual subnet
             // must not recreate the system VPN interface unnecessarily.
-            val normalized = RoutePlanner.minimalRoutes(routes)
-            val signature = "$address|$mtu|${normalized.joinToString(",")}"
-            if (signature == applied && descriptor != null) return@withContext
+            val normalized = RoutePlanner.vpnRoutes(routes)
+            if (descriptor != null && address == appliedAddress && normalized == appliedRoutes) return@withContext
             check(VpnService.prepare(service) == null) { "VPN 授权已被撤销" }
             val builder = service.Builder().setSession("TierNest").setMtu(mtu).setBlocking(false)
                 .addAddress(address.substringBefore('/'), address.substringAfter('/', "32").toInt())
@@ -78,7 +81,8 @@ class VpnEngine(private val context: Context) {
                 NativeVpn.setTunFd(replacement.fd) // Native waits for TunDeviceReady.
                 val previous = descriptor
                 descriptor = replacement
-                applied = signature
+                appliedAddress = address
+                appliedRoutes = normalized
                 previous?.close()
             } catch (error: Exception) {
                 // A timed-out handoff may still be queued. Stop native users of
@@ -98,7 +102,9 @@ class VpnEngine(private val context: Context) {
     private fun stopLocked() {
         try { if (started) NativeVpn.stop() } finally {
             descriptor?.close(); descriptor = null; started = false; owner = null
-            applied = ""; snapshot = NativeSnapshot(EngineStatus(), "[]")
+            appliedAddress = ""
+            appliedRoutes = emptyList()
+            snapshot = NativeSnapshot(EngineStatus())
         }
     }
 }

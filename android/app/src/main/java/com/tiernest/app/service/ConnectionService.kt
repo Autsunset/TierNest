@@ -297,6 +297,7 @@ class ConnectionService : VpnService() {
             }
             pendingReconnect = false
             signature = physical
+            var readyStatus: EngineStatus? = null
             if (!coreActive) {
                 app.dashboard.update { it.copy(phase = "正在连接", detail = "启动核心并等待虚拟地址", busy = true, error = "") }
                 notifyState("正在连接")
@@ -315,7 +316,6 @@ class ConnectionService : VpnService() {
                 if (runningMode == ConnectionMode.VPN) vpnEngine.start(configuration, owner)
                 else app.engine.start(configuration, owner)
                 coreStartedAt = SystemClock.elapsedRealtime()
-                var ready = false
                 for (attempt in 0 until 60) {
                     val latest = app.store.load()
                     if (!latest.requested || latest.connectionMode != runningMode) {
@@ -323,14 +323,17 @@ class ConnectionService : VpnService() {
                     }
                     val status = backendStatus()
                     if (!status.alive) error("EasyTier 核心已退出；请检查配置、Root 权限与 SELinux 限制")
-                    if (status.cidr.isNotBlank()) { ready = true; break }
+                    if (status.cidr.isNotBlank()) {
+                        readyStatus = status
+                        break
+                    }
                     delay(500)
                 }
-                check(ready) { "未取得虚拟 IPv4；请检查节点连接和 DHCP 配置" }
+                check(readyStatus != null) { "未取得虚拟 IPv4；请检查节点连接和 DHCP 配置" }
                 coreActive = true
                 app.diagnostics.event(LogEvent.CORE_READY, mode = runningMode?.name)
             }
-            sample(syncRoutes = true)
+            sample(syncRoutes = true, readyStatus = readyStatus)
             app.dashboard.update { it.copy(phase = "核心运行", detail = if (runningMode == ConnectionMode.VPN)
                 "系统 VPN 组网 · 无需 Root" else "Root 组网 · 可与系统 VPN 共存", busy = false, error = warning) }
             notifyState("核心运行")
@@ -345,8 +348,8 @@ class ConnectionService : VpnService() {
         if (interval != null) maintenance = scope.launch { delay(interval); events.trySend(Unit) }
     }
 
-    private suspend fun sample(syncRoutes: Boolean = false, refreshPeers: Boolean = false) {
-        val status = backendStatus()
+    private suspend fun sample(syncRoutes: Boolean = false, refreshPeers: Boolean = false, readyStatus: EngineStatus? = null) {
+        val status = readyStatus ?: backendStatus()
         check(status.alive) { "核心进程已退出" }
         // Finish the in-flight reply on pause, then stop before another peer
         // query or network scan. Background routing maintenance still runs.
@@ -356,11 +359,16 @@ class ConnectionService : VpnService() {
         }
         val previous = topologySample
         if (topologyPolicy.needed(SystemClock.elapsedRealtime(), syncRoutes || refreshPeers || previous?.cidr != status.cidr)) {
-            val peerJson = if (runningMode == ConnectionMode.VPN) vpnEngine.peers() else app.engine.peers()
+            val peers = if (runningMode == ConnectionMode.VPN) vpnEngine.peers() else {
+                val response = app.engine.peers()
+                withContext(Dispatchers.Default) { PeerCodec.decode(response) }
+            }
             val network = withContext(Dispatchers.IO) { detector.observe() }
-            val (peers, plan) = withContext(Dispatchers.Default) {
-                val peers = PeerCodec.decode(peerJson)
-                peers to RoutePlanner.plan(status.cidr, peers, network.physicalNetworks)
+            val plan = withContext(Dispatchers.Default) {
+                if (previous != null && previous.cidr == status.cidr &&
+                    previous.network.physicalNetworks == network.physicalNetworks &&
+                    RoutePlanner.sameDestinations(previous.peers, peers)) previous.plan
+                else RoutePlanner.plan(status.cidr, peers, network.physicalNetworks)
             }
             topologySample = TopologySample(status.cidr, peers, plan, network)
             topologyPolicy.refreshed(SystemClock.elapsedRealtime())

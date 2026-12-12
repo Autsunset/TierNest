@@ -4,7 +4,6 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -18,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -79,7 +79,7 @@ import kotlinx.coroutines.launch
                         val active = page == pager.settledPage
                         when (page) {
                             0 -> LiveDashboard(model, active) { state -> Overview(model, state, prefs, onConnect, { navigate(2) }) }
-                            1 -> LiveDashboard(model, active) { state -> PeersScreen(state) }
+                            1 -> LiveDashboard(model, active) { state -> PeersScreen(state.peers, state.cidr, state.active) }
                             2 -> NetworkConfiguration(model, importFile)
                             else -> AppPreferences(model, active, { navigate(2) }, importFile) { settingsOpen = it }
                         }
@@ -112,6 +112,7 @@ import kotlinx.coroutines.launch
 
 @Composable private fun Overview(model: AppModel, state: Dashboard, prefs: Preferences, onConnect: () -> Unit, onConfig: () -> Unit) {
     val clock = remember { java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()) }
+    val remoteCount = remember(state.peers) { state.peers.count { it.hops != 0 } }
     val liquid = LocalAppearance.current.liquid
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item { SettingsHeader("TierNest", "YOUR PRIVATE NETWORK") }
@@ -154,7 +155,7 @@ import kotlinx.coroutines.launch
                 Panel(Modifier.weight(1f)) { Text("虚拟地址", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(state.cidr.ifBlank { "未分配" }, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium) }
                 Panel(Modifier.weight(1f)) { Text("可见节点", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(if (state.active) state.peers.count { it.hops != 0 }.toString() else "—", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge) }
+                    Text(if (state.active) remoteCount.toString() else "—", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge) }
             }
         }
         item { Panel {
@@ -201,21 +202,36 @@ private fun rate(value: Float): String = when {
 @Composable private fun TrafficChart(samples: List<Pair<Float, Float>>) {
     val primary = MaterialTheme.colorScheme.primary
     val secondary = MaterialTheme.colorScheme.tertiary
-    val grid = MaterialTheme.colorScheme.outlineVariant
-    Canvas(Modifier.fillMaxWidth().height(100.dp).semantics { contentDescription = "最近的接收与发送速率曲线" }) {
-        for (i in 1..3) drawLine(grid.copy(alpha = 0.45f), Offset(0f, size.height * i / 4), Offset(size.width, size.height * i / 4), 1f)
-        if (samples.size < 2) return@Canvas
-        val peak = max(1024f, samples.maxOf { max(it.first, it.second) }) * 1.1f
-        listOf(true to primary, false to secondary).forEach { (rx, color) ->
-            val path = Path()
+    val grid = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    Spacer(Modifier.fillMaxWidth().height(100.dp).semantics { contentDescription = "最近的接收与发送速率曲线" }.drawWithCache {
+        val receive = Path()
+        val transmit = Path()
+        val stroke = Stroke(2.dp.toPx(), cap = StrokeCap.Round)
+        if (samples.size >= 2) {
+            val peak = max(1024f, samples.maxOf { max(it.first, it.second) }) * 1.1f
+            val spacing = size.width / samples.lastIndex
             samples.forEachIndexed { index, sample ->
-                val x = index.toFloat() / (samples.size - 1) * size.width
-                val y = size.height - (if (rx) sample.first else sample.second) / peak * size.height
-                if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                val position = index * spacing
+                val incoming = size.height * (1f - sample.first / peak)
+                val outgoing = size.height * (1f - sample.second / peak)
+                if (index == 0) {
+                    receive.moveTo(position, incoming)
+                    transmit.moveTo(position, outgoing)
+                } else {
+                    receive.lineTo(position, incoming)
+                    transmit.lineTo(position, outgoing)
+                }
             }
-            drawPath(path, color, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
         }
-    }
+        onDrawBehind {
+            for (line in 1..3) {
+                val height = size.height * line / 4
+                drawLine(grid, Offset(0f, height), Offset(size.width, height), 1f)
+            }
+            drawPath(receive, primary, style = stroke)
+            drawPath(transmit, secondary, style = stroke)
+        }
+    })
 }
 
 

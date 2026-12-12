@@ -1,6 +1,7 @@
 # Private inputs and local artifacts
 /.private/
 /.cache/
+/tmp/
 /dist/
 /outputs/
 *.log

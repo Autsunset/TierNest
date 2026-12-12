@@ -4,6 +4,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MinimalRoutesTest {
+    @Test fun vpnValidatesEveryInputBeforeRemovingRedundantRoutes() {
+        val routes = listOf("10.77.0.3/32", "10.77.0.2/24", "198.51.100.3")
+        assertEquals(listOf("10.77.0.0/24", "198.51.100.3/32"), RoutePlanner.vpnRoutes(routes))
+        for (invalid in listOf(emptyList(), routes + "bad", routes + "127.0.0.1", routes + "0.0.0.0/0")) {
+            assertThrows(IllegalStateException::class.java) { RoutePlanner.vpnRoutes(invalid) }
+        }
+    }
+
+    @Test fun onlyRoutingInputsInvalidatePeerDestinations() {
+        val gateway = Peer("gw", "10.77.0.2", 1, null, "DIRECT", listOf("198.51.100.0/24"))
+        val before = listOf(gateway)
+        assertTrue(RoutePlanner.sameDestinations(before, listOf(gateway.copy(latency = 3.7, hops = 2, name = "changed"))))
+        assertFalse(RoutePlanner.sameDestinations(before, listOf(gateway.copy(ipv4 = "10.77.0.3"))))
+        assertFalse(RoutePlanner.sameDestinations(before, listOf(gateway.copy(subnets = emptyList()))))
+        assertFalse(RoutePlanner.sameDestinations(before, emptyList()))
+        assertFalse(RoutePlanner.sameDestinations(before, before + gateway))
+    }
+
+    @Test fun duplicateProxiesAndWiderAdvertisementsStillRespectPhysicalNetworks() {
+        val peer = Peer("gw", "10.77.0.2", 1, null, "DIRECT",
+            listOf("10.77.0.0/16", "10.77.0.128/25", "198.51.100.0/24", "bad", "bad"))
+        val peers = listOf(peer, peer.copy(ipv4 = "10.77.0.3"))
+        val free = RoutePlanner.plan("10.77.0.1/24", peers, emptyList())
+        assertEquals(listOf("10.77.0.0/16", "198.51.100.0/24"), free.routes)
+        assertEquals(listOf("bad"), free.excluded)
+        val conflict = RoutePlanner.plan("10.77.0.1/24", peers, listOf("10.77.1.2/24"))
+        assertEquals(listOf("10.77.0.0/24", "198.51.100.0/24"), conflict.routes)
+        assertEquals(listOf("10.77.0.0/16", "bad"), conflict.excluded)
+    }
+
     @Test fun peerChurnInsideAnExistingSubnetKeepsTheVpnRouteSignature() {
         val before = listOf("10.77.0.0/24", "198.51.100.9/32")
         val joined = before + listOf("10.77.0.2/32", "10.77.0.9/32", "10.77.0.0/24")

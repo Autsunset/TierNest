@@ -1,9 +1,28 @@
 package com.tiernest.app.data
 
+import com.tiernest.app.engine.NativeSnapshotCodec
 import org.junit.Assert.*
 import org.junit.Test
 
 class ModeTopologyTest {
+    @Test fun vpnAndRootDecodeTheSamePeersAndSubnets() {
+        val nodes = """[
+            {"hostname":"gateway","path_len":1,"proxy_cidrs":" 198.51.100.0/24, -, , 203.0.113.0/24 ","protocols":["tcp","udp"]},
+            {"hostname":"single","path_len":"2","proxy_cidrs":" 192.0.2.0/24 "},
+            {"hostname":"empty","proxy_cidrs":" - "},
+            {"hostname":"missing"}
+        ]"""
+        val snapshot = NativeSnapshotCodec.decode("""{"alive":true,"peers":$nodes,"rx":1024}""")
+        val peers = PeerCodec.decode(snapshot.peers)
+        assertEquals(1024L, snapshot.status.rx)
+        assertEquals(PeerCodec.decode("""{"routes":$nodes}"""), peers)
+        assertEquals(listOf("198.51.100.0/24", "203.0.113.0/24"), peers[0].subnets)
+        assertEquals(listOf("tcp", "udp"), peers[0].protocols)
+        assertEquals(listOf("192.0.2.0/24"), peers[1].subnets)
+        assertTrue(peers.drop(2).all { it.subnets.isEmpty() })
+        assertTrue(PeerCodec.decode(NativeSnapshotCodec.decode("{}").peers).isEmpty())
+    }
+
     @Test fun newInstallUsesVpnAndLegacyChoicesRemainRoot() {
         assertEquals(ConnectionMode.VPN, ModePolicy.initial(null, false))
         assertEquals(ConnectionMode.ROOT, ModePolicy.initial(null, true))
@@ -45,6 +64,62 @@ class ModeTopologyTest {
         assertEquals("id:2", leaf.edge!!.parent)
         assertFalse(leaf.edge.dashed)
         assertTrue(graph.rows.single { it.node.peer?.id == "5" }.edge!!.dashed)
+    }
+
+    @Test fun nextHopLookupUsesOnlyTheHighestPriorityAvailableIdentity() {
+        val peers = listOf(
+            peer("gateway", "2", 1).copy(ipv4 = "10.77.0.2/24"),
+            peer("other", "3", 1),
+            peer("by-id", "4", 2, "3").copy(nextHopIpv4 = "10.77.0.2"),
+            peer("by-address", "5", 2).copy(nextHopIpv4 = "10.77.0.2/32", nextHop = "other"),
+            peer("by-name", "6", 2).copy(nextHopIpv4 = "-", nextHop = "gateway"),
+            peer("unknown-id", "7", 2, "99").copy(nextHopIpv4 = "10.77.0.2"),
+            peer("self", "8", 2, "8"),
+        )
+        val rows = TopologyBuilder.build(peers, "").rows.associateBy { it.node.key }
+        assertEquals("id:3", rows.getValue("id:4").edge!!.parent)
+        assertEquals("id:2", rows.getValue("id:5").edge!!.parent)
+        assertEquals("id:2", rows.getValue("id:6").edge!!.parent)
+        assertEquals("unknown:99", rows.getValue("id:7").edge!!.parent)
+        assertEquals("unknown:8", rows.getValue("id:8").edge!!.parent)
+    }
+
+    @Test fun duplicateIdsAddressesAndNamesStayAmbiguous() {
+        val gateway = peer("duplicate", "2", 1)
+        val peers = listOf(
+            gateway, gateway.copy(ipv4 = "10.77.0.2/24"), gateway.copy(),
+            peer("by-id", "3", 2, "2"),
+            peer("by-address", "4", 2).copy(nextHopIpv4 = "10.77.0.2"),
+            peer("by-name", "5", 2).copy(nextHop = "duplicate"),
+        )
+        val graph = TopologyBuilder.build(peers, "")
+        assertEquals(peers.size, graph.rows.count { it.node.peer != null })
+        assertEquals(3, graph.rows.count { it.node.placeholder })
+        assertTrue(graph.rows.filter { it.node.peer?.hops == 2 }.all { it.edge!!.dashed })
+    }
+
+    @Test fun enteringACycleFromALeafOnlyBreaksTheCycle() {
+        val peers = listOf(peer("leaf", "4", 3, "2"), peer("a", "2", 2, "3"), peer("b", "3", 2, "2"))
+        val rows = TopologyBuilder.build(peers, "").rows
+        assertEquals(4, rows.size)
+        assertEquals("id:2", rows.single { it.node.peer?.id == "4" }.edge!!.parent)
+        assertEquals(1, rows.count { it.edge?.label == "路由信息冲突" })
+    }
+
+    @Test fun branchesContinueOnlyForAncestorsWithRemainingSiblings() {
+        val peers = listOf(
+            peer("second", "3", 1), peer("first", "2", 1),
+            peer("branch", "4", 2, "2", listOf("198.51.100.0/24")),
+            peer("sibling", "5", 2, "2"), peer("leaf", "6", 2, "3"),
+        )
+        val rows = TopologyBuilder.build(peers, "").rows
+        assertEquals(listOf("本机", "first", "branch", "发布子网", "sibling", "second", "leaf"),
+            rows.map { it.node.name })
+        val subnetRail = rows.single { it.node.subnet }.rail
+        assertEquals(1, subnetRail?.column)
+        assertEquals(0, subnetRail?.previous?.column)
+        assertEquals(0, rows.single { it.node.name == "sibling" }.rail?.column)
+        assertNull(rows.last().rail)
     }
 
     @Test fun cyclesUnknownHopsAndWithdrawalsNeverInventDirectLinks() {
