@@ -5,16 +5,22 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      signed_release:
+        description: Build a distribution-signed APK on main
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: android-${{ github.ref }}
+  group: android-${{ github.ref }}-${{ inputs.signed_release || false }}
   cancel-in-progress: true
 
 jobs:
   build:
+    if: ${{ !inputs.signed_release || github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -39,11 +45,43 @@ jobs:
           rustup target add --toolchain 1.95.0 aarch64-linux-android x86_64-linux-android
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
       - name: Test and build
+        if: ${{ !inputs.signed_release }}
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           export LIBCLANG_PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/lib"
           bash scripts/build-android.sh --ci
+      - name: Build and verify signed APK
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.signed_release
+        env:
+          KEYSTORE_BASE64: ${{ secrets.TIERNEST_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.TIERNEST_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.TIERNEST_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.TIERNEST_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          signing_dir=$(mktemp -d "$RUNNER_TEMP/signing.XXXXXXXX")
+          trap 'rm -r -- "$signing_dir"' EXIT
+          export TIERNEST_SIGNING_PROPERTIES="$signing_dir/release.properties"
+          printf '%s' "${KEYSTORE_BASE64:?}" | base64 --decode > "$signing_dir/release.p12"
+          printf '%s\n' "storeFile=$signing_dir/release.p12" "storePassword=${STORE_PASSWORD:?}" \
+            "keyAlias=${KEY_ALIAS:?}" "keyPassword=${KEY_PASSWORD:?}" > "$TIERNEST_SIGNING_PROPERTIES"
+          unset KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          export LIBCLANG_PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/lib"
+          bash scripts/build-android.sh
+      - name: Upload signed APK and verification report
+        if: inputs.signed_release
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: TierNest-signed-apk
+          path: |
+            dist/TierNest-App-*.apk
+            dist/TierNest-App-*.verification.json
+          if-no-files-found: error
       - name: Upload CI test package
+        if: ${{ !inputs.signed_release }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: TierNest-ci-test-apk
