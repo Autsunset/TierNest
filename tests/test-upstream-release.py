@@ -135,7 +135,9 @@ class ReleaseSourceTest(unittest.TestCase):
     def test_repository_sources_share_release_pins(self):
         pins = dict(line.split('=', 1) for line in (ROOT / 'scripts/easytier-release.conf').read_text().splitlines()
                     if line and not line.startswith('#'))
-        self.assertEqual('2.7.0', pins['EASYTIER_VERSION'])
+        self.assertEqual('2.7.2', pins['EASYTIER_VERSION'])
+        module = (ROOT / 'module/module.prop').read_text()
+        self.assertIn(f'-et{pins["EASYTIER_VERSION"]}\n', module)
         revision = pins['EASYTIER_REVISION']
         self.assertRegex(revision, r'^[0-9a-f]{40}$')
         for name in ['ARCHIVE', 'CORE', 'CLI']:
@@ -156,6 +158,7 @@ class ReleaseSourceTest(unittest.TestCase):
         self.assertEqual({f'git+https://github.com/EasyTier/EasyTier.git?rev={revision}#{revision}'}, set(sources))
 
         gradle = (ROOT / 'android/app/build.gradle.kts').read_text()
+        self.assertIn('buildConfigField("String", "EASYTIER_VERSION"', gradle)
         prepare = gradle.split('val prepareEngine by', 1)[1].split('tasks.named("preBuild")', 1)[0]
         self.assertIn('scripts/prepare-android-engine.sh', prepare)
         self.assertIn('scripts/fetch-upstream.sh', prepare)

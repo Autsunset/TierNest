@@ -45,7 +45,7 @@ fn fail(env: &mut JNIEnv, message: &str) -> jint {
     -1
 }
 
-fn snapshot(info: &NetworkInstanceRunningInfo) -> Value {
+fn snapshot(info: &NetworkInstanceRunningInfo, include_peers: bool) -> Value {
     let node = info.my_node_info.as_ref();
     let cidr = node
         .and_then(|v| v.virtual_ipv4.as_ref())
@@ -53,29 +53,40 @@ fn snapshot(info: &NetworkInstanceRunningInfo) -> Value {
         .unwrap_or_default();
     let mut rx = 0u64;
     let mut tx = 0u64;
-    let mut latencies = HashMap::with_capacity(info.peers.len());
+    let mut latencies = HashMap::with_capacity(if include_peers { info.peers.len() } else { 0 });
     for peer in &info.peers {
         let mut latency = None;
         for connection in &peer.conns {
             if let Some(stats) = connection.stats.as_ref() {
                 rx = rx.saturating_add(stats.rx_bytes);
                 tx = tx.saturating_add(stats.tx_bytes);
-                latency =
-                    Some(latency.map_or(stats.latency_us, |old: u64| old.min(stats.latency_us)));
+                if include_peers {
+                    latency = Some(
+                        latency.map_or(stats.latency_us, |old: u64| old.min(stats.latency_us)),
+                    );
+                }
             }
         }
-        latencies.entry(peer.peer_id).or_insert(latency);
+        if include_peers {
+            latencies.entry(peer.peer_id).or_insert(latency);
+        }
+    }
+    let mut value = json!({"alive": info.running, "cidr": cidr, "rx": rx, "tx": tx,
+        "failed": info.error_msg.is_some()});
+    if !include_peers {
+        return value;
     }
     let mut routes = HashMap::with_capacity(info.routes.len());
     for route in &info.routes {
         routes.entry(route.peer_id).or_insert(route);
     }
-    let mut peers = vec![
+    let mut peers = Vec::with_capacity(info.routes.len() + 1);
+    peers.push(
         json!({"hostname": node.map(|n| n.hostname.as_str()).unwrap_or(""),
         "ipv4": cidr, "path_len": 0, "proxy_cidrs": "", "next_hop_hostname": "Local",
         "peer_id": node.map(|n| n.peer_id.to_string()).unwrap_or_default(),
         "version": node.map(|n| n.version.as_str()).unwrap_or("")}),
-    ];
+    );
     for route in &info.routes {
         let next = routes.get(&route.next_hop_peer_id).copied();
         let latency = latencies
@@ -95,11 +106,15 @@ fn snapshot(info: &NetworkInstanceRunningInfo) -> Value {
             "next_hop_lat": latency,
         }));
     }
-    json!({"alive": info.running, "cidr": cidr, "rx": rx, "tx": tx, "peers": peers,
-        "failed": info.error_msg.is_some()})
+    value["peers"] = Value::Array(peers);
+    value
 }
 
-async fn network_snapshot(manager: &NativeInstanceManager, id: uuid::Uuid) -> Option<Value> {
+async fn network_snapshot(
+    manager: &NativeInstanceManager,
+    id: uuid::Uuid,
+    cached_cidr: &str,
+) -> Option<Value> {
     let instance = manager.instance(id)?;
     // The manager now registers an instance before its async start task runs.
     // Created is pending, not a core exit during the first Android status tick.
@@ -111,6 +126,7 @@ async fn network_snapshot(manager: &NativeInstanceManager, id: uuid::Uuid) -> Op
         error_msg: instance.latest_error(),
         ..Default::default()
     };
+    let mut include_peers = false;
     if instance.is_ready() {
         // The full management snapshot clones events/foreign networks and builds
         // an O(routes * peers) pairing list that Android never consumes.
@@ -125,6 +141,10 @@ async fn network_snapshot(manager: &NativeInstanceManager, id: uuid::Uuid) -> Op
             })
             .collect();
         let node = instance.node_snapshot().await;
+        // An overview tick may reuse the last topology only while the virtual
+        // address still matches. A change needs routes in this very response.
+        include_peers = cached_cidr.is_empty()
+            || node.ipv4_addr.map(|addr| addr.to_string()).as_deref() != Some(cached_cidr);
         info.my_node_info = Some(MyNodeInfo {
             peer_id: node.peer_id,
             hostname: node.hostname,
@@ -132,14 +152,16 @@ async fn network_snapshot(manager: &NativeInstanceManager, id: uuid::Uuid) -> Op
             virtual_ipv4: node.ipv4_addr.map(Into::into),
             ..Default::default()
         });
-        info.routes = instance
-            .route_snapshots()
-            .await
-            .into_iter()
-            .map(Into::into)
-            .collect();
+        if include_peers {
+            info.routes = instance
+                .route_snapshots()
+                .await
+                .into_iter()
+                .map(Into::into)
+                .collect();
+        }
     }
-    Some(snapshot(&info))
+    Some(snapshot(&info, include_peers))
 }
 
 async fn tun_ready(events: &mut EventBusSubscriber, fd: jint) -> bool {
@@ -213,7 +235,12 @@ pub extern "system" fn Java_com_tiernest_app_engine_NativeVpn_start(
 pub extern "system" fn Java_com_tiernest_app_engine_NativeVpn_snapshot(
     mut env: JNIEnv,
     _: JClass,
+    cached_cidr: JString,
 ) -> jstring {
+    let Ok(cached_cidr) = input(&mut env, cached_cidr) else {
+        fail(&mut env, "Invalid cached VPN address");
+        return ptr::null_mut();
+    };
     let Ok(slot) = ENGINE.lock() else {
         fail(&mut env, "Native engine lock failed");
         return ptr::null_mut();
@@ -224,7 +251,7 @@ pub extern "system" fn Java_com_tiernest_app_engine_NativeVpn_snapshot(
             match engine.runtime.block_on(async {
                 tokio::time::timeout(
                     Duration::from_secs(5),
-                    network_snapshot(&engine.manager, engine.id),
+                    network_snapshot(&engine.manager, engine.id, &cached_cidr),
                 )
                 .await
             }) {
@@ -330,7 +357,7 @@ mod tests {
             my_node_info: Some(MyNodeInfo {
                 hostname: "fixture-local".into(),
                 peer_id: 1,
-                version: "2.7.0".into(),
+                version: "2.7.2".into(),
                 ..Default::default()
             }),
             peers: vec![PeerInfo {
@@ -363,7 +390,12 @@ mod tests {
             ],
             ..Default::default()
         };
-        let value = snapshot(&info);
+        let value = snapshot(&info, true);
+        let counters = snapshot(&info, false);
+        for key in ["rx", "tx", "cidr", "alive", "failed"] {
+            assert_eq!(counters[key], value[key]);
+        }
+        assert!(counters.get("peers").is_none());
         assert_eq!(value["alive"], true);
         assert_eq!(value["failed"], false);
         assert_eq!(value["rx"], 100);
@@ -388,7 +420,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let value = snapshot(&info);
+        let value = snapshot(&info, true);
         assert_eq!(value["rx"].as_u64(), Some(u64::MAX));
         assert_eq!(value["tx"].as_u64(), Some(u64::MAX));
         assert_eq!(value["alive"], false);
@@ -430,7 +462,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let value = snapshot(&info);
+        let value = snapshot(&info, true);
         assert_eq!(value["peers"][3]["next_hop_hostname"], "fixture-first");
         assert!(value["peers"][3]["next_hop_lat"].is_null());
         assert_eq!(value["rx"], 10);
@@ -447,13 +479,13 @@ mod tests {
         .unwrap();
         let instance = manager.create(config, ()).unwrap();
         let value = runtime
-            .block_on(network_snapshot(&manager, instance.instance_id()))
+            .block_on(network_snapshot(&manager, instance.instance_id(), ""))
             .unwrap();
         assert_eq!(value["alive"], true);
         assert_eq!(value["pending"], true);
         assert!(
             runtime
-                .block_on(network_snapshot(&manager, uuid::Uuid::nil()))
+                .block_on(network_snapshot(&manager, uuid::Uuid::nil(), ""))
                 .is_none()
         );
     }
@@ -475,7 +507,7 @@ mod tests {
                 .unwrap();
             let value = tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
-                    let value = network_snapshot(&manager, id).await.unwrap();
+                    let value = network_snapshot(&manager, id, "").await.unwrap();
                     assert_ne!(value["failed"], true);
                     if value["cidr"] == "10.77.0.1/24" {
                         break value;
@@ -487,11 +519,20 @@ mod tests {
             .unwrap();
             assert_eq!(value["alive"], true);
             assert_eq!(value["peers"][0]["hostname"], "fixture-lifecycle");
+            let cached = network_snapshot(&manager, id, "10.77.0.1/24")
+                .await
+                .unwrap();
+            assert!(cached.get("peers").is_none());
+            assert_eq!(cached["cidr"], value["cidr"]);
+            let changed = network_snapshot(&manager, id, "10.77.0.2/24")
+                .await
+                .unwrap();
+            assert_eq!(changed["peers"], value["peers"]);
             assert!(
                 value["peers"][0]["version"]
                     .as_str()
                     .unwrap()
-                    .starts_with("2.7.0")
+                    .starts_with("2.7.2")
             );
             tokio::time::timeout(
                 Duration::from_secs(5),
@@ -501,7 +542,7 @@ mod tests {
             .unwrap()
             .unwrap();
             assert!(manager.instance_ids().is_empty());
-            assert!(network_snapshot(&manager, id).await.is_none());
+            assert!(network_snapshot(&manager, id, "").await.is_none());
         });
     }
 

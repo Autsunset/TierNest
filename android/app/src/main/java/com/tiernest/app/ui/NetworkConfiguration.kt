@@ -1,18 +1,25 @@
 package com.tiernest.app.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -20,9 +27,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tiernest.app.AppModel
 import com.tiernest.app.data.*
+import kotlinx.coroutines.launch
 
-private enum class EndpointKind(val title: String) { PEER("对等节点"), LISTENER("监听地址"), SUBNET("共享子网") }
-private data class EndpointEdit(val kind: EndpointKind, val index: Int = -1, val value: String = "")
+private val configTabs = ConfigTab.entries.map { it.label }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable fun NetworkConfiguration(model: AppModel, onImport: () -> Unit) {
@@ -30,200 +37,286 @@ private data class EndpointEdit(val kind: EndpointKind, val index: Int = -1, val
     val busy by model.busy.collectAsStateWithLifecycle()
     val error by model.editorError.collectAsStateWithLifecycle()
     val prefs by model.prefs.collectAsStateWithLifecycle()
-    var menu by remember { mutableStateOf(false) }
-    var reload by remember { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
+    val scrollStates = ConfigTab.entries.map { rememberLazyListState() }
+    var showProblem by remember { mutableStateOf(false) }
     var edit by remember { mutableStateOf<EndpointEdit?>(null) }
     val form = draft.form
-    val scrollStates = ConfigTab.entries.map { rememberLazyListState() }
-    val peers by remember(form.peers) { lazy { form.peers.lines().filter { it.isNotBlank() } } }
-    val subnets by remember(form.subnets) { lazy { form.subnets.lines().filter { it.isNotBlank() } } }
-    fun values(kind: EndpointKind) = when (kind) {
-        EndpointKind.PEER -> peers
-        EndpointKind.LISTENER -> form.listeners
-        EndpointKind.SUBNET -> subnets
+    fun problem() = if (draft.tab == ConfigTab.SOURCE) null
+        else form.problem(prefs.connectionMode, mtuEdited = form.mtu != draft.documentForm?.mtu)
+    val issue = if (showProblem) problem() else null
+
+    fun select(tab: ConfigTab) {
+        focus.clearFocus()
+        model.selectConfigTab(tab)
     }
-    fun setValues(kind: EndpointKind, list: List<String>) = model.editForm { when (kind) {
-        EndpointKind.PEER -> it.copy(peers = list.joinToString("\n"))
-        EndpointKind.LISTENER -> it.copy(listeners = list)
-        EndpointKind.SUBNET -> it.copy(subnets = list.joinToString("\n"))
-    } }
-    Column(Modifier.fillMaxSize()) {
-        Column(Modifier.padding(horizontal = 18.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SettingsHeader("EasyTier 设置", "NETWORK") {
-                Box {
-                    IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "配置操作") }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(text = { Text("验证配置") }, onClick = { menu = false; model.validateDraft() }, enabled = !busy)
-                        DropdownMenuItem(text = { Text("导入 TOML 文件") }, onClick = { menu = false; onImport() }, enabled = !busy)
-                        DropdownMenuItem(text = { Text("备份已保存配置") }, onClick = { menu = false; model.backup() }, enabled = !busy)
-                        DropdownMenuItem(text = { Text("重新加载") }, onClick = { menu = false; if (draft.dirty) reload = true else model.reloadConfig() }, enabled = !busy)
+
+    fun submit(action: () -> Unit) {
+        focus.clearFocus()
+        val failure = problem()
+        showProblem = failure != null
+        if (failure == null) {
+            action()
+            return
+        }
+        val tab = if (failure == FormProblem.MTU) ConfigTab.FEATURES else ConfigTab.IDENTITY
+        select(tab)
+        val item = if (failure == FormProblem.ADDRESS || failure == FormProblem.UNSAFE_ADDRESS) 1 else 0
+        scope.launch { scrollStates[tab.ordinal].scrollToItem(item) }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        // The pager already consumes the keyboard inset. Give the remaining
+        // space to the fields on small screens and in landscape.
+        val showHeader = maxHeight >= 440.dp
+        val showActions = maxHeight >= 250.dp || !WindowInsets.isImeVisible
+        Column(Modifier.fillMaxSize()) {
+            Column(Modifier.padding(horizontal = 18.dp, vertical = 6.dp)) {
+                ConfigHeader(draft, prefs.connectionMode, busy, showHeader, ::select, onImport, model::backup, model::reloadConfig) {
+                    submit(model::validateDraft)
+                }
+            }
+            if (error.isNotBlank()) {
+                Surface(color = MaterialTheme.colorScheme.errorContainer, shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp)) {
+                    Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(error, Modifier.weight(1f).heightIn(max = 84.dp).verticalScroll(rememberScrollState())
+                            .padding(vertical = 8.dp), style = MaterialTheme.typography.bodySmall)
+                        IconButton(onClick = { model.editorError.value = "" }) { Icon(Icons.Rounded.Close, "收起错误") }
                     }
                 }
             }
-            ChoiceStrip(ConfigTab.entries.map { it.label }, draft.tab.ordinal, { model.selectConfigTab(ConfigTab.entries[it]) })
-        }
-        if (error.isNotBlank()) Surface(color = MaterialTheme.colorScheme.errorContainer) {
-            Row(Modifier.padding(start = 18.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(error, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
-                IconButton(onClick = { model.editorError.value = "" }) { Icon(Icons.Rounded.Close, "收起错误") }
-            }
-        }
-        LazyColumn(Modifier.weight(1f), state = scrollStates[draft.tab.ordinal], contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            when (draft.tab) {
-                ConfigTab.IDENTITY -> {
-                    item { GroupLabel("网络身份") }
-                    item { SettingsCard {
-                        EditorField("组网名称", form.name, { model.editForm { f -> f.copy(name = it) } }, "所有设备填写相同名称")
-                        var visible by remember { mutableStateOf(false) }
-                        OutlinedTextField(form.secret, { model.editForm { f -> f.copy(secret = it) } }, modifier = Modifier.fillMaxWidth(),
-                            label = { Text("组网密钥") }, singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                            visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-                            trailingIcon = { IconButton(onClick = { visible = !visible }) { Icon(if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, if (visible) "隐藏密钥" else "显示密钥") } })
-                        SmallNote("与要连接的设备使用相同的组网名称和密钥。")
-                    } }
-                    item { GroupLabel("本机与地址") }
-                    item { SettingsCard {
-                        val systemName by model.deviceName.collectAsStateWithLifecycle()
-                        EditorField("设备名称", form.hostname, { model.editForm { f -> f.copy(hostname = it) } }, "自动：$systemName")
-                        SmallNote(if (form.hostname.isBlank()) "下次连接自动使用：$systemName" else
-                            "已使用配置中的名称；清空后自动使用：$systemName")
-                        EditorField("实例名称", form.instanceName, { model.editForm { f -> f.copy(instanceName = it) } })
-                        HorizontalDivider()
-                        PreferenceSwitch("自动分配 IPv4", "开启 DHCP；已有静态地址会保留在草稿中", form.dhcp) { model.editForm { f -> f.copy(dhcp = it) } }
-                        if (!form.dhcp) EditorField("虚拟 IPv4 / CIDR", form.ipv4, { model.editForm { f -> f.copy(ipv4 = it) } }, "例如 10.77.0.2/24", mono = true)
-                    } }
-                    item { TextButton(onClick = { model.selectConfigTab(ConfigTab.ENDPOINTS) }) { Text("下一步：添加对等节点"); Icon(Icons.Rounded.ArrowForward, null) } }
-                }
-                ConfigTab.ENDPOINTS -> {
-                    for (kind in EndpointKind.entries) {
-                        val list = values(kind)
-                        item(key = "header-$kind") {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text("${kind.title} · ${list.size}", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                TextButton(onClick = { edit = EndpointEdit(kind) }) {
-                                    Icon(Icons.Rounded.Add, null, Modifier.size(18.dp)); Text("添加${if (kind == EndpointKind.PEER) "节点" else if (kind == EndpointKind.LISTENER) "监听" else "子网"}")
+            if (draft.tab == ConfigTab.SOURCE) {
+                TomlEditor(draft.document, model::editSource, Modifier.weight(1f))
+            } else {
+                LazyColumn(Modifier.weight(1f), state = scrollStates[draft.tab.ordinal],
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    when (draft.tab) {
+                        ConfigTab.IDENTITY -> {
+                            item("identity") { IdentityFields(form, issue, model::editForm) }
+                            item("device") {
+                                val systemName by model.deviceName.collectAsStateWithLifecycle()
+                                DeviceFields(form, systemName, issue, model::editForm)
+                            }
+                            item("next") {
+                                TextButton(onClick = { select(ConfigTab.ENDPOINTS) }, modifier = Modifier.fillMaxWidth()) {
+                                    Text(if (form.peers.isBlank()) "添加对等节点" else "管理节点与共享子网")
+                                    Spacer(Modifier.width(8.dp))
+                                    Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, Modifier.size(18.dp))
                                 }
                             }
                         }
-                        if (list.isEmpty()) item(key = "empty-$kind") { SettingsCard { SmallNote(when (kind) {
-                            EndpointKind.PEER -> "添加服务器或已在线设备的连接地址。"
-                            EndpointKind.LISTENER -> "添加监听后，其他节点才能主动连接本机。"
-                            EndpointKind.SUBNET -> "需要通过本机共享局域网时添加，普通客户端可留空。"
-                        }) } }
-                        itemsIndexed(list, key = { index, _ -> "$kind-$index" }) { index, value ->
-                            SettingsCard(padding = 10.dp) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(if (kind == EndpointKind.SUBNET) Icons.Rounded.Lan else Icons.Rounded.Link, null,
-                                        tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(8.dp).size(20.dp))
-                                    Text(value, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
-                                    IconButton(onClick = { edit = EndpointEdit(kind, index, value) }) { Icon(Icons.Rounded.Edit, "编辑${kind.title} ${index + 1}", Modifier.size(18.dp)) }
-                                    IconButton(onClick = { setValues(kind, list.filterIndexed { i, _ -> i != index }) }) { Icon(Icons.Rounded.Close, "删除${kind.title} ${index + 1}", Modifier.size(18.dp)) }
+                        ConfigTab.ENDPOINTS -> endpointGroups(form, model, onEdit = { edit = it })
+                        ConfigTab.FEATURES -> {
+                            item("interface") {
+                                SettingsCard {
+                                    SectionTitle(Icons.Rounded.Tune, "实例与网卡")
+                                    EditorField("实例名称", form.instanceName,
+                                        { value -> model.editForm { it.copy(instanceName = value) } }, placeholder = "tiernest")
+                                    EditorField("MTU", form.mtu, { value -> model.editForm { it.copy(mtu = value) } },
+                                        "576–9000，默认 1380", number = true, error = issue?.takeIf { it == FormProblem.MTU })
+                                    SmallNote(if (prefs.connectionMode == ConnectionMode.ROOT) "Root 使用 tiernest0 网卡和本机 RPC。"
+                                        else "VPN 网卡和出口由 Android 管理，内核在应用内运行。")
                                 }
                             }
-                        }
-                        if (kind == EndpointKind.LISTENER) item(key = "presets") {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("TCP" to "tcp://0.0.0.0:11010", "UDP" to "udp://0.0.0.0:11010", "WG" to "wg://0.0.0.0:11011", "WSS" to "wss://0.0.0.0:11012").forEach { (label, uri) ->
-                                    AssistChip(onClick = { if (uri !in list) setValues(kind, list + uri) else model.message.value = "该监听已存在" },
-                                        label = { Text("+ $label ${uri.substringAfterLast(':')}") })
-                                }
+                            item("transport") {
+                                FeatureGroup(Icons.Rounded.SwapVert, "连接与传输", transportOptions, form, prefs.connectionMode, model::editForm)
+                            }
+                            item("advanced") {
+                                FeatureGroup(Icons.Rounded.Settings, "高级选项", advancedOptions, form, prefs.connectionMode, model::editForm)
                             }
                         }
+                        ConfigTab.SOURCE -> Unit
                     }
-                }
-                ConfigTab.FEATURES -> {
-                    item { GroupLabel("网卡与传输") }
-                    item { SettingsCard {
-                        EditorField("MTU", form.mtu, { model.editForm { f -> f.copy(mtu = it) } }, "576–9000，默认 1380", number = true)
-                        SmallNote(if (prefs.connectionMode == ConnectionMode.ROOT) "Root 模式固定使用 tiernest0 和本机 RPC；原始 TOML 独立保留。"
-                            else "VPN 网卡由 Android 创建，内核在 App 内运行，不开放本机 RPC 端口。")
-                    } }
-                    val options = listOf(
-                        Triple("enable_encryption", "数据加密", "保护节点之间的组网数据"),
-                        Triple("enable_ipv6", "IPv6 传输", "允许通过 IPv6 连接节点和打洞"),
-                        Triple("latency_first", "延迟优先", "优先选择时延较低的传输路径"),
-                        Triple("disable_p2p", "纯中继模式", "禁用 P2P 直连，使用中继路径"),
-                        Triple("bind_device", "绑定物理网卡", "将传输套接字绑定到出口设备"),
-                        Triple("private_mode", "私有模式", "限制其他网络通过本机中继"),
-                        Triple("disable_udp_hole_punching", "禁用 UDP 打洞", "不尝试 UDP NAT 穿透"),
-                        Triple("disable_tcp_hole_punching", "禁用 TCP 打洞", "不尝试 TCP NAT 穿透"),
-                        Triple("enable_kcp_proxy", "KCP TCP 代理", "实验性传输选项，按需启用"),
-                        Triple("use_smoltcp", "用户态 TCP 栈", "代理 / KCP 路径的兼容选项"),
-                    )
-                    itemsIndexed(options, key = { _, item -> item.first }) { _, (key, title, hint) -> SettingsCard(padding = 12.dp) {
-                        if (key == "bind_device" && prefs.connectionMode == ConnectionMode.VPN) SmallNote("VPN 模式由 Android 管理出口；Root 的绑定网卡偏好保留。")
-                        else PreferenceSwitch(title, hint, form.features.getValue(key)) { value -> model.editForm { it.copy(features = it.features + (key to value)) } }
-                    } }
-                    if (form.features["enable_kcp_proxy"] == true) item { SettingsCard {
-                        SmallNote(if (form.features["use_smoltcp"] == true) "已启用 KCP 与用户态 TCP 栈。遇到 TCP 访问异常时，可先关闭 KCP 排查。"
-                            else "KCP 未搭配用户态 TCP 栈；部分定制内核可能出现 Ping 正常、TCP 超时。", error = form.features["use_smoltcp"] != true)
-                    } }
-                }
-                ConfigTab.SOURCE -> {
-                    item { SmallNote("完整 TOML · ${draft.document.lineSequence().count()} 行。切回可视化设置时会同步字段。") }
-                    item { OutlinedTextField(draft.document, model::editSource, Modifier.fillMaxWidth().heightIn(min = 400.dp),
-                        label = { Text("TOML 源码") }, textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)) }
                 }
             }
-        }
-        Surface(color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Column(Modifier.weight(1f)) {
-                        Text(if (draft.dirty) "有未保存的修改" else "与已保存配置一致", style = MaterialTheme.typography.labelMedium,
-                            color = if (draft.dirty) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (prefs.requested) TextButton(onClick = { model.saveDraft(reconnect = true) }, enabled = !busy) { Text("保存并应用") }
-                    }
-                    Button(onClick = { model.saveDraft() }, enabled = !busy && draft.dirty) {
-                        Icon(Icons.Rounded.Save, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("保存配置")
-                    }
-                }
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (showActions) {
+                ConfigActions(busy, draft.dirty, prefs.requested, onValidate = { submit(model::validateDraft) },
+                    onSave = { reconnect -> submit { model.saveDraft(reconnect) } })
             }
         }
     }
-    if (reload) AlertDialog(onDismissRequest = { reload = false }, title = { Text("重新加载配置？") }, text = { Text("未保存的修改将被丢弃。") },
-        confirmButton = { TextButton(onClick = { model.reloadConfig(); reload = false }) { Text("重新加载") } },
-        dismissButton = { TextButton(onClick = { reload = false }) { Text("取消") } })
     edit?.let { current ->
-        var input by remember(current) { mutableStateOf(current.value) }
-        var fieldError by remember(current) { mutableStateOf("") }
-        AlertDialog(onDismissRequest = { edit = null }, title = { Text("${if (current.index < 0) "添加" else "编辑"}${current.kind.title}") },
-            text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(input, { input = it; fieldError = "" }, label = { Text(if (current.kind == EndpointKind.SUBNET) "IPv4 / CIDR" else "完整连接地址") },
-                    keyboardOptions = KeyboardOptions(keyboardType = if (current.kind == EndpointKind.SUBNET) KeyboardType.Ascii else KeyboardType.Uri, autoCorrectEnabled = false),
-                    placeholder = { Text(if (current.kind == EndpointKind.SUBNET) "192.0.2.0/24" else "tcp://relay.example.com:11010") },
-                    isError = fieldError.isNotEmpty(), supportingText = { if (fieldError.isNotEmpty()) Text(fieldError) }, modifier = Modifier.fillMaxWidth())
-                if (current.kind != EndpointKind.SUBNET) SmallNote("支持 tcp、udp、wg、ws 和 wss；可直接粘贴连接地址。")
-            } }, confirmButton = { TextButton(onClick = {
-                val value = input.trim()
-                val entries = values(current.kind).toMutableList()
-                fieldError = when {
-                    value.isBlank() -> "请输入地址"
-                    entries.withIndex().any { it.index != current.index && it.value == value } -> "该地址已存在"
-                    current.kind == EndpointKind.SUBNET && RoutePlanner.cidr(value) == null -> "请输入有效的 IPv4 / CIDR"
-                    current.kind != EndpointKind.SUBNET && runCatching { java.net.URI(value).let { it.scheme in setOf("tcp", "udp", "wg", "ws", "wss", "quic") && !it.host.isNullOrBlank() && it.port in 1..65535 } }.getOrDefault(false).not() -> "请填写完整的协议、主机和端口"
-                    else -> ""
-                }
-                if (fieldError.isEmpty()) {
-                    if (current.index >= 0 && current.kind != EndpointKind.LISTENER) {
-                        val group = if (current.kind == EndpointKind.PEER) "peer" else "proxy_network"
-                        if (model.renameEntry(group, current.value, value, current.index)) edit = null
-                        else fieldError = model.editorError.value
-                    } else {
-                        if (current.index < 0) entries.add(value) else entries[current.index] = value
-                        setValues(current.kind, entries); edit = null
-                    }
-                }
-            }) { Text("完成") } }, dismissButton = { TextButton(onClick = { edit = null }) { Text("取消") } })
+        EndpointDialog(current, form, model) { edit = null }
     }
 }
 
-@Composable fun EditorField(label: String, value: String, onChange: (String) -> Unit, hint: String = "", number: Boolean = false, mono: Boolean = false) {
+@Composable private fun ConfigHeader(draft: ConfigDraft, mode: ConnectionMode, busy: Boolean, showTitle: Boolean,
+                                     select: (ConfigTab) -> Unit, onImport: () -> Unit,
+                                     onBackup: () -> Unit, onReload: () -> Unit, onValidate: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    var reload by remember { mutableStateOf(false) }
+    val status = when {
+        draft.dirty -> "有未保存的修改"
+        draft.savedText == ConfigCodec.template -> "尚未配置"
+        else -> "已保存"
+    }
+    val actions: @Composable () -> Unit = {
+        if (showTitle) IconButton(onClick = onImport, enabled = !busy) { Icon(Icons.Rounded.FolderOpen, "导入 TOML 文件") }
+        Box {
+            IconButton(onClick = { menu = true }, enabled = !busy) { Icon(Icons.Rounded.MoreVert, "配置操作") }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                if (!showTitle) DropdownMenuItem(text = { Text("导入 TOML 文件") }, onClick = { menu = false; onImport() })
+                DropdownMenuItem(text = { Text("验证配置") }, onClick = { menu = false; onValidate() })
+                DropdownMenuItem(text = { Text("备份已保存配置") }, onClick = { menu = false; onBackup() })
+                DropdownMenuItem(text = { Text("重新加载") }, onClick = {
+                    menu = false
+                    if (draft.dirty) reload = true else onReload()
+                })
+            }
+        }
+    }
+    if (showTitle) {
+        SettingsHeader("组网配置", "${mode.label} · $status", trailing = actions)
+        ChoiceStrip(configTabs, draft.tab.ordinal, { select(ConfigTab.entries[it]) })
+    } else {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ChoiceStrip(configTabs, draft.tab.ordinal, { select(ConfigTab.entries[it]) }, Modifier.weight(1f))
+            actions()
+        }
+    }
+    if (reload) AlertDialog(onDismissRequest = { reload = false }, title = { Text("重新加载配置？") },
+        text = { Text("未保存的修改将被丢弃。") },
+        confirmButton = { TextButton(onClick = { onReload(); reload = false }) { Text("重新加载") } },
+        dismissButton = { TextButton(onClick = { reload = false }) { Text("取消") } })
+}
+
+@Composable private fun ConfigActions(busy: Boolean, dirty: Boolean, requested: Boolean,
+                                      onValidate: () -> Unit, onSave: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedButton(onClick = { if (requested) onSave(false) else onValidate() },
+            enabled = !busy && (!requested || dirty), modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            contentPadding = PaddingValues(8.dp)) {
+            Text(if (requested) "仅保存" else "验证")
+        }
+        Button(onClick = { onSave(requested) }, enabled = !busy && (dirty || requested),
+            modifier = Modifier.weight(1.85f).heightIn(min = 48.dp), contentPadding = PaddingValues(8.dp)) {
+            Icon(Icons.Rounded.Save, null, Modifier.size(19.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(if (requested) "保存并应用" else "保存配置")
+        }
+    }
+}
+
+@Composable internal fun SectionTitle(icon: ImageVector, title: String) {
+    val colors = MaterialTheme.colorScheme
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Icon(icon, null, tint = colors.primary, modifier = Modifier
+            .background(colors.primary.copy(alpha = 0.1f), RoundedCornerShape(11.dp)).padding(7.dp).size(19.dp))
+        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable private fun IdentityFields(form: NetworkForm, issue: FormProblem?, edit: ((NetworkForm) -> NetworkForm) -> Unit) {
+    SettingsCard {
+        SectionTitle(Icons.Rounded.Hub, "网络身份")
+        EditorField("组网名称", form.name, { text -> edit { it.copy(name = text) } }, placeholder = "输入网络名称",
+            error = issue?.takeIf { it == FormProblem.NAME }, next = true)
+        EditorField("组网密钥", form.secret, { text -> edit { it.copy(secret = text) } },
+            placeholder = if (form.hasCredential) "留空使用已有凭证" else "输入网络密钥",
+            password = true, error = issue?.takeIf { it == FormProblem.SECRET })
+        SmallNote(if (form.hasCredential) "已配置凭证，组网密钥可留空。" else "同一网络中的设备需使用相同的名称和密钥。")
+    }
+}
+
+@Composable private fun DeviceFields(form: NetworkForm, systemName: String, issue: FormProblem?,
+                                     edit: ((NetworkForm) -> NetworkForm) -> Unit) {
+    val addressError = issue?.takeIf { it == FormProblem.ADDRESS || it == FormProblem.UNSAFE_ADDRESS }
+    SettingsCard {
+        SectionTitle(Icons.Rounded.Devices, "本机设置")
+        EditorField("设备名称", form.hostname, { text -> edit { it.copy(hostname = text) } },
+            hint = if (form.hostname.isBlank()) "自动使用 $systemName" else "", placeholder = systemName)
+        PreferenceSwitch("自动分配 IPv4", if (form.dhcp) "通过 DHCP 获取虚拟地址" else "手动指定虚拟地址", form.dhcp) { value ->
+            edit { it.copy(dhcp = value) }
+        }
+        if (!form.dhcp || addressError != null) {
+            EditorField("虚拟 IPv4 / CIDR", form.ipv4, { text -> edit { it.copy(ipv4 = text) } },
+                placeholder = "10.77.0.2/24", mono = true, error = addressError)
+        }
+    }
+}
+
+@Composable private fun TomlEditor(text: String, onChange: (String) -> Unit, modifier: Modifier) {
+    val lines = remember(text) { text.count { it == '\n' } + 1 }
+    OutlinedTextField(text, onChange, modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
+        label = { Text("TOML 源码 · $lines 行") },
+        shape = RoundedCornerShape(18.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            unfocusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.74f),
+            focusedContainerColor = MaterialTheme.colorScheme.surface,
+            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant),
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
+}
+
+private data class Feature(val key: String, val title: String, val hint: String)
+
+private val transportOptions = listOf(
+    Feature("enable_encryption", "数据加密", "保护节点之间的组网数据"),
+    Feature("enable_ipv6", "IPv6 传输", "通过 IPv6 连接节点和打洞"),
+    Feature("latency_first", "延迟优先", "优先选择时延较低的传输路径"),
+    Feature("disable_p2p", "纯中继模式", "禁用 P2P 直连，使用中继路径"),
+    Feature("bind_device", "绑定物理网卡", "将传输套接字绑定到出口设备"),
+    Feature("private_mode", "私有模式", "限制其他网络通过本机中继"),
+)
+private val advancedOptions = listOf(
+    Feature("disable_udp_hole_punching", "禁用 UDP 打洞", "关闭 UDP NAT 穿透"),
+    Feature("disable_tcp_hole_punching", "禁用 TCP 打洞", "关闭 TCP NAT 穿透"),
+    Feature("enable_kcp_proxy", "KCP TCP 代理", "实验性传输选项，按需启用"),
+    Feature("use_smoltcp", "用户态 TCP 栈", "代理和 KCP 的兼容选项"),
+)
+
+@Composable private fun FeatureGroup(icon: ImageVector, title: String, options: List<Feature>, form: NetworkForm, mode: ConnectionMode,
+                                     edit: ((NetworkForm) -> NetworkForm) -> Unit) {
+    SettingsCard {
+        SectionTitle(icon, title)
+        Column {
+            for ((key, label, hint) in options) {
+                if (key == "bind_device" && mode == ConnectionMode.VPN) continue
+                PreferenceSwitch(label, hint, form.features.getValue(key)) { value ->
+                    edit { it.copy(features = it.features + (key to value)) }
+                }
+                if (key == "use_smoltcp" && form.features["enable_kcp_proxy"] == true && form.features[key] != true) {
+                    SmallNote("KCP 未搭配用户态 TCP 栈，部分定制内核可能出现 Ping 正常、TCP 超时。", error = true)
+                }
+            }
+        }
+    }
+}
+
+@Composable fun EditorField(
+    label: String, value: String, onChange: (String) -> Unit, hint: String = "",
+    number: Boolean = false, mono: Boolean = false, placeholder: String = "",
+    password: Boolean = false, error: FormProblem? = null, next: Boolean = false,
+) {
+    var visible by remember { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    val help = error?.message ?: hint
+    val type = when {
+        password -> KeyboardType.Password
+        number -> KeyboardType.Number
+        mono -> KeyboardType.Ascii
+        else -> KeyboardType.Text
+    }
     OutlinedTextField(value, onChange, Modifier.fillMaxWidth(), label = { Text(label) }, singleLine = true,
-        supportingText = if (hint.isBlank()) null else ({ Text(hint) }),
-        keyboardOptions = KeyboardOptions(keyboardType = if (number) KeyboardType.Number else KeyboardType.Text),
+        placeholder = if (placeholder.isBlank()) null else ({ Text(placeholder) }),
+        supportingText = if (help.isBlank()) null else ({ Text(help) }),
+        isError = error != null, shape = RoundedCornerShape(14.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            unfocusedContainerColor = colors.surface.copy(alpha = 0.66f),
+            focusedContainerColor = colors.surface, unfocusedBorderColor = colors.outlineVariant),
+        keyboardOptions = KeyboardOptions(keyboardType = type, autoCorrectEnabled = false,
+            imeAction = if (next) ImeAction.Next else ImeAction.Done),
+        visualTransformation = if (password && !visible) PasswordVisualTransformation() else VisualTransformation.None,
+        trailingIcon = if (!password) null else ({
+            IconButton(onClick = { visible = !visible }) {
+                Icon(if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                    if (visible) "隐藏密钥" else "显示密钥")
+            }
+        }),
         textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default))
 }

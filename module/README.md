@@ -1,27 +1,27 @@
 # TierNest Core
 
-当前源码版本：**1.1.1**，EasyTier 核心 **2.7.0**（上游预发布版）。
-最后公开发布的模块仍为 **1.1.0 / 2.6.4**；模块不恢复公开版本发布，保留源码构建入口。
+当前源码版本：**1.1.2**，EasyTier 核心 **2.7.2**（上游正式版）。
+通用 arm64 ZIP 随 TierNest App 候选版提供，适用于已有模块的覆盖升级。
 
 TierNest 是 Android Root 设备上的 EasyTier 后台模块，支持 arm64 手机和平板，兼容 Magisk、KernelSU 和 APatch。
 
 ## 安装和升级
 
-当前源码为所有设备构建同一个 `TierNest-v1.1.1-et2.7.0-arm64.zip`。
+当前源码为所有设备构建同一个 `TierNest-v1.1.2-et2.7.2-arm64.zip`。
 
 已有 TierNest 时，在 Root 管理器中直接覆盖安装，再重启。请保留旧模块后再升级，不要先卸载；安装器会从旧模块继承配置。
 
 - 原有 TOML、IP、网络名、密钥、节点和自定义字段逐字节保留。
 - 命令参数、路由策略、热点访问偏好、手动停止状态和历史配置备份继续保留。
 - 已有运行参数与新版默认参数合并；新增参数自动补齐，旧专用包的路由选择继续生效。
-- 升级前配置和运行参数备份至 `config/backups/upgrade-时间-序号/`。复制或合并失败时中止安装。
+- 升级前配置和运行参数备份至 `config/backups/upgrade-时间-序号/`，共享存储可用时逐字节核对并迁移到 `/sdcard/Download/TierNest/backups/`。复制或合并失败时中止安装。
 - 首次安装使用未配置模板，需要在 WebUI 填写组网信息。
 
 不再按设备型号、hostname、IP 或 profile_revision 覆盖配置，也不再提供三个设备专用包。
 
-## v1.1.1 源码维护
+## v1.1.2 源码维护
 
-- 内核与 CLI 固定到官方 EasyTier 2.7.0，构建时校验包与二进制摘要，不复用旧版本缓存。
+- 内核与 CLI 固定到官方 EasyTier 2.7.2，构建时校验包与二进制摘要，不复用旧版本缓存。
 - 历史模板中的 `foreign_network_whitelist` 在私有运行/校验副本中兼容为
   `relay_network_whitelist`，原文件和备份不变，新字段优先。覆盖普通/带引号的
   `[flags]` 表和根级 dotted 键；手写内联 flags 表中的旧键需自行更正，不盲改字符串。

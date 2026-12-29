@@ -3,15 +3,15 @@
 ## EasyTier
 
 TierNest redistributes unmodified `easytier-core` and `easytier-cli` binaries
-from the EasyTier v2.7.0 release for Linux aarch64.
+from the EasyTier v2.7.2 release for Linux aarch64.
 
 - Upstream project: EasyTier/EasyTier
-- Upstream version: v2.7.0
+- Upstream version: v2.7.2
 - License: GNU Lesser General Public License v3.0 (LGPL-3.0), as provided
-  by the pinned v2.7.0 source tree. The earlier Apache-2.0 label was incorrect.
-- Corresponding source: https://github.com/EasyTier/EasyTier/tree/v2.7.0
+  by the pinned v2.7.2 source tree. The earlier Apache-2.0 label was incorrect.
+- Corresponding source: https://github.com/EasyTier/EasyTier/tree/v2.7.2
 - Upstream release archive SHA-256:
-  `f2e8a306d21cceadb253c55854b4b96b3b60c623db79bac8471019225746d6b2`
+  `7e63946dc879f551846a6d9bce3b9b6f31a0f0e311aee38aba213004510aa69d`
 
 TierNest is an independent community project and is not endorsed by the
 EasyTier maintainers.

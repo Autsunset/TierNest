@@ -10,6 +10,7 @@ class RootMaintenancePolicy(
     private val maxIntervalMs: Long = 300_000L,
 ) {
     private var syncedRoutes: List<String>? = null
+    private var syncedAddress = ""
     private var syncedAt = 0L
     private var hotspotEnabled: Boolean? = null
     private var hotspotAt = 0L
@@ -18,7 +19,13 @@ class RootMaintenancePolicy(
 
     /** A backend stop or failure discards every assumption about kernel state. */
     fun reset() {
-        syncedRoutes = null; syncedAt = 0; hotspotEnabled = null; hotspotAt = 0; hotspotDirty = true; stableSamples = 0
+        syncedRoutes = null
+        syncedAddress = ""
+        syncedAt = 0
+        hotspotEnabled = null
+        hotspotAt = 0
+        hotspotDirty = true
+        stableSamples = 0
     }
 
     /** An external event starts a fresh maintenance cadence. */
@@ -27,14 +34,19 @@ class RootMaintenancePolicy(
     /** The system reported a tethering change; the privileged side must re-read it. */
     fun hotspotChanged() { hotspotDirty = true }
 
-    fun routeSyncNeeded(routes: List<String>, leaseHeld: Boolean, now: Long): Boolean {
-        val same = routes == syncedRoutes
+    fun routeSyncNeeded(routes: List<String>, leaseHeld: Boolean, now: Long, address: String = ""): Boolean {
+        // A DHCP change within the same prefix also changes the route's preferred source.
+        val same = address == syncedAddress && routes == syncedRoutes
         stableSamples = if (same && leaseHeld) stableSamples + 1 else 0
         if (!same) hotspotDirty = true // Hotspot targets are derived from the routes.
         return !same || !leaseHeld || now - syncedAt >= forceAfterMs
     }
 
-    fun routesSynced(routes: List<String>, now: Long) { syncedRoutes = routes; syncedAt = now }
+    fun routesSynced(routes: List<String>, now: Long, address: String = "") {
+        syncedRoutes = routes
+        syncedAddress = address
+        syncedAt = now
+    }
 
     fun hotspotSyncNeeded(enabled: Boolean, state: HotspotState, now: Long): Boolean =
         hotspotDirty || enabled != hotspotEnabled ||

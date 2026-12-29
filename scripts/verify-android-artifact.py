@@ -64,7 +64,18 @@ def inspect(apk, sdk, mode):
     }
     with zipfile.ZipFile(apk) as archive:
         native = [n for n in archive.namelist() if n.startswith('lib/') and n.endswith('.so')]
-        if {n.split('/')[1] for n in native} != {'arm64-v8a', 'x86_64'}: errors.append('expected both supported native ABIs')
+        abis = {'arm64-v8a', 'x86_64'}
+        if {n.split('/')[1] for n in native} != abis: errors.append('expected both supported native ABIs')
+        if not all(f'lib/{abi}/libtiernest_vpn.so' in native for abi in abis):
+            errors.append('missing VPN library for a supported ABI')
+        revision = release_pins['EASYTIER_REVISION']
+        expected_source = f'git+https://github.com/EasyTier/EasyTier.git?rev={revision}#{revision}'
+        engine_crates = {'easytier', 'easytier-core', 'easytier-proto'}
+        dependencies = json.loads(archive.read('assets/licenses/rust/dependencies.json'))
+        engines = [dep for dep in dependencies if dep['name'] in engine_crates]
+        if {dep['name'] for dep in engines} != engine_crates or any(
+                dep['version'] != release_pins['EASYTIER_VERSION'] or dep['source'] != expected_source for dep in engines):
+            errors.append('VPN dependencies do not match the pinned EasyTier release')
         for name in native:
             errors.extend(f'{name}: {error}' for error in elf_errors(archive.read(name)))
         payloads = set()
@@ -82,6 +93,7 @@ def inspect(apk, sdk, mode):
     if errors: raise ValueError('; '.join(errors))
     subprocess.run([str(build_tools / 'zipalign'), '-c', '-P', '16', '4', str(apk)], check=True)
     return {'mode': mode, 'application_id': package[1], 'version': package[3], 'version_code': int(package[2]),
+            'easytier_version': release_pins['EASYTIER_VERSION'], 'easytier_revision': revision,
             'apk_sha256': hashlib.sha256(apk.read_bytes()).hexdigest(), 'signer_sha256': signer,
             'debuggable': False, 'native_abis': ['arm64-v8a', 'x86_64'], 'page_alignment': 16384}
 

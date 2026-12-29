@@ -55,6 +55,24 @@ async function evaluate(expression) {
   return response.result?.value;
 }
 
+async function forgetHome(id, fails, expectedCount) {
+  // The failed operation must finish its overview refresh before the retry.
+  // Its row count is unchanged, so wait for the original button to be replaced.
+  await evaluate(`__homeDeleteFails=${fails};
+    globalThis.__forgetButton=document.querySelector('[data-home-network-id="${id}"]');
+    __forgetButton.click();
+    document.getElementById('modal-confirm-btn').click()`);
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (await evaluate(`!__forgetButton.isConnected && !document.getElementById('service-mode-save').disabled`)) {
+      assert.equal(await evaluate(`document.querySelectorAll('.home-network-row').length`), expectedCount);
+      assert.equal(await evaluate(`!!document.querySelector('[data-home-network-id="${id}"]')`), fails);
+      return;
+    }
+    await sleep(25);
+  }
+  assert.fail('Home network removal did not finish refreshing the overview');
+}
+
 try {
   const targets = await waitForJson('/json');
   const page = targets.find((target) => target.type === 'page');
@@ -133,7 +151,7 @@ try {
             ? 'enabled=1\\nactive=1\\nstatus=active\\ninterface=ap0\\ncidr=192.168.43.0/24\\ntun=tiernest0\\ntarget_count=2\\nclient_count=1\\nerror_detail=\\n'
             : 'enabled=0\\nactive=0\\nstatus=disabled\\ninterface=ap0\\ncidr=192.168.43.0/24\\ntun=tiernest0\\ntarget_count=0\\nclient_count=1\\nerror_detail=\\n';
         }
-        else if (command.indexOf('control.sh overview') >= 0) stdout = 'schema=1\\n' + 'state=running\\npid=24219\\ntun=tiernest0\\nframework=KernelSU\\nroute_guard=1\\nroute_table=20110\\nrule_priority=9980\\nexternal_vpn=tun0=172.19.0.1/30,\\nauto_restart_on_vpn_change=1\\nnetwork_name=Example-Network\\nvirtual_ipv4=10.42.0.10/24\\nconfig_mode=toml\\nmodule_version=1.0.0\\n'.split('\\n').filter(Boolean).map(line => 'status.' + line).join('\\n') + '\\n' + 'cpu_percent=1.4\\nrss_kb=38240\\nvm_kb=186400\\nthreads=14\\nfd_count=36\\nruntime_seconds=8642\\ntun_rx_bytes=38742414\\ntun_tx_bytes=19278103\\nmodule_log_bytes=4223\\ncore_log_bytes=82911\\nnetwork_log_bytes=148332\\nhotspot_log_bytes=2048\\ntransport_log_bytes=1024\\nlog_total_bytes=238538\\nmodule_size_bytes=8732672\\nvpn_restart_count=2\\nhealth_restart_count=1\\nroute_sync_count=9\\nroute_count=2\\nlocal_route_override_count=1\\ntransport_endpoint_count=2\\nlast_recovery_reason=external-vpn-change\\nlast_recovery_status=success\\nlast_recovery_duration=6\\n'.split('\\n').filter(Boolean).map(line => 'metrics.' + line).join('\\n') + '\\n';
+        else if (command.indexOf('control.sh overview') >= 0) stdout = 'schema=1\\n' + 'state=running\\npid=24219\\ntun=tiernest0\\nframework=KernelSU\\nroute_guard=1\\nroute_table=20110\\nrule_priority=9980\\nexternal_vpn=tun0=172.19.0.1/30,\\nauto_restart_on_vpn_change=1\\nnetwork_name=Example-Network\\nvirtual_ipv4=10.42.0.10/24\\nconfig_mode=toml\\nmodule_version=1.0.0-et2.7.2\\n'.split('\\n').filter(Boolean).map(line => 'status.' + line).join('\\n') + '\\n' + 'cpu_percent=1.4\\nrss_kb=38240\\nvm_kb=186400\\nthreads=14\\nfd_count=36\\nruntime_seconds=8642\\ntun_rx_bytes=38742414\\ntun_tx_bytes=19278103\\nmodule_log_bytes=4223\\ncore_log_bytes=82911\\nnetwork_log_bytes=148332\\nhotspot_log_bytes=2048\\ntransport_log_bytes=1024\\nlog_total_bytes=238538\\nmodule_size_bytes=8732672\\nvpn_restart_count=2\\nhealth_restart_count=1\\nroute_sync_count=9\\nroute_count=2\\nlocal_route_override_count=1\\ntransport_endpoint_count=2\\nlast_recovery_reason=external-vpn-change\\nlast_recovery_status=success\\nlast_recovery_duration=6\\n'.split('\\n').filter(Boolean).map(line => 'metrics.' + line).join('\\n') + '\\n';
         else if (command.indexOf('config-read-b64') >= 0) stdout = __tiernestConfigB64 + '\\n';
         else if (command.indexOf('config-validate-b64') >= 0) stdout = 'valid=1\\n';
         else if (command.indexOf('config-save-b64') >= 0) stdout = 'saved=/data/adb/modules/tiernest/config/config.toml\\nbackup=/sdcard/Download/TierNest/backups/config-test.toml\\n';
@@ -150,11 +168,12 @@ try {
   await send('Page.addScriptToEvaluateOnNewDocument', { source: mockSource });
   await send('Page.navigate', { url: pageUrl });
   for (let i = 0; i < 60; i++) {
-    if (await evaluate(`Boolean(document.getElementById('module-version-badge')) && globalThis.__tiernestCommands?.length > 0`)) break;
+    if (await evaluate(`document.getElementById('core-version')?.textContent.includes('v2.7.2') && globalThis.__tiernestCommands?.length > 0`)) break;
     await sleep(50);
   }
   assert((await evaluate(`globalThis.__tiernestCommands?.length || 0`)) > 0, 'WebUI should initialize');
   assert.equal(await evaluate(`document.getElementById('module-version-badge').textContent.trim()`), 'v1.0.0');
+  assert.equal(await evaluate(`document.getElementById('core-version').textContent.trim()`), 'EasyTier 内核 v2.7.2');
   assert.equal(await evaluate(`document.getElementById('module-version-badge').scrollWidth <= 95`), true);
   await sleep(1000);
 
@@ -537,15 +556,9 @@ try {
   await sleep(100);
   assert.equal(await evaluate(`__serviceMode`), 'auto');
   assert.match(await evaluate(`document.getElementById('service-mode-status').textContent`), /已手动停止/);
-  await evaluate(`__homeDeleteFails=true; document.querySelector('[data-home-network-id="wlan0-192.168.80.1-020102030405"]').click(); document.getElementById('modal-confirm-btn').click()`);
-  await sleep(100);
-  assert.equal(await evaluate(`document.querySelectorAll('.home-network-row').length`), 2);
-  await evaluate(`__homeDeleteFails=false; document.querySelector('[data-home-network-id="wlan0-192.168.80.1-020102030405"]').click(); document.getElementById('modal-confirm-btn').click()`);
-  await sleep(100);
-  assert.equal(await evaluate(`document.querySelectorAll('.home-network-row').length`), 1);
-  await evaluate(`document.querySelector('[data-home-network-id="wlan0-192.168.0.1-02060708090a"]').click(); document.getElementById('modal-confirm-btn').click()`);
-  await sleep(100);
-  assert.equal(await evaluate(`document.querySelectorAll('.home-network-row').length`), 0);
+  await forgetHome('wlan0-192.168.80.1-020102030405', true, 2);
+  await forgetHome('wlan0-192.168.80.1-020102030405', false, 1);
+  await forgetHome('wlan0-192.168.0.1-02060708090a', false, 0);
   assert.equal(await evaluate(`document.getElementById('service-mode-select').value`), 'manual');
   assert.match(await evaluate(`document.getElementById('service-mode-status').textContent`), /已手动停止/);
   await evaluate(`__homeNetwork='home'; document.getElementById('home-network-learn').click()`);

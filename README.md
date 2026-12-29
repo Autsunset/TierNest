@@ -10,7 +10,7 @@ VPN / Root 双模式 · 原生 Compose 界面 · 实时节点拓扑 · TOML 配�
 
 [![Release](https://img.shields.io/github/v/release/Autsunset/TierNest?include_prereleases&style=flat-square&label=%E5%8F%91%E5%B8%83)](https://github.com/Autsunset/TierNest/releases)
 [![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-3ddc84?style=flat-square&logo=android&logoColor=white)](https://github.com/Autsunset/TierNest/releases)
-[![EasyTier Core](https://img.shields.io/badge/EasyTier%20Core-2.7.0-ff6f00?style=flat-square)](https://github.com/EasyTier/EasyTier)
+[![EasyTier Core](https://img.shields.io/badge/EasyTier%20Core-2.7.2-ff6f00?style=flat-square)](https://github.com/EasyTier/EasyTier/releases/tag/v2.7.2)
 [![License](https://img.shields.io/badge/license-LGPL--3.0-blue?style=flat-square)](LICENSE)
 
 [下载最新版](https://github.com/Autsunset/TierNest/releases) · [快速上手](#下载与安装) · [从源码构建](#从源码构建) · [文档](#文档) · [更新日志](CHANGELOG.md)
@@ -23,21 +23,21 @@ VPN / Root 双模式 · 原生 Compose 界面 · 实时节点拓扑 · TOML 配�
 
 TierNest 将 [EasyTier](https://github.com/EasyTier/EasyTier) 异地组网带到 Android，是一个原生 Jetpack Compose 独立应用，支持无需 Root 的 **VPN 模式**与让出 VPN 槽位的 **Root 模式**，不需要先刷入模块。
 
-> **通用 Root 模块已停止发布。** 模块最终版本为 1.1.0，仓库保留其源码与文档，已安装用户可继续使用；建议参考下文[从 Root 模块迁移](#从-root-模块-已停止发布迁移)把配置导入 App 的 Root 模式。
+> **安装 App 请选择 APK。** 本次发布另附一个通用 arm64 ZIP，供使用 Magisk、KernelSU 或 APatch 的模块用户升级。切换到 App 时请参阅[从 Root 模块迁移](#从-root-模块迁移)。
 
 TierNest 是社区项目，与 EasyTier 上游没有官方隶属关系。
 
 ## 版本速览
 
-| | 独立 App | Root 模块（已停止发布） |
+| | 独立 App | 通用 Root 模块 |
 | --- | --- | --- |
-| 当前版本 | 0.2.0-rc09（候选版） | 1.1.0（最终版） |
-| 发布状态 | 持续更新（候选版） | 不再提供新版本 |
+| 当前版本 | 0.2.0-rc10（候选版） | 1.1.2-et2.7.2 |
+| 内置 EasyTier | 2.7.2 正式版 | 2.7.2 正式版 |
 | 系统要求 | Android 8.0+ | arm64 Root 设备 |
 | 支持架构 | VPN：arm64 / x86_64；Root：arm64 | arm64 通用 ZIP |
 | 管理入口 | App 界面（含快捷磁贴、前台通知） | KernelSU WebUI |
 
-rc09 优化多节点拓扑、状态采样与路由计算。维护者签名 APK、源码归档与校验文件见 [Releases](https://github.com/Autsunset/TierNest/releases)。实体手机 GPU 性能与功耗验收仍待完成。
+rc10 更新组网表单，精简流量采样，修复同网段换址后的路由刷新。概览和「设置 → 关于 TierNest」显示内置 EasyTier 版本。下载和校验文件见 [Releases](https://github.com/Autsunset/TierNest/releases)。
 
 ## 运行模式
 
@@ -81,12 +81,12 @@ rc09 优化多节点拓扑、状态采样与路由计算。维护者签名 APK�
 ### 独立 App
 
 1. 从 [GitHub Releases](https://github.com/Autsunset/TierNest/releases) 下载 APK 并安装；
-2. 填写网络名称、密钥、节点 URI，选择 DHCP 或静态 IPv4，保存后连接；
+2. 在「组网 → 基本」填写名称和密钥，选择 DHCP 或静态 IPv4。在「节点」选择协议并填写主机与端口，或粘贴完整地址，验证并保存后连接。
 3. VPN 模式首次连接会弹出系统 VPN 授权；Root 模式由 Root 管理器对 **App** 授权（仅 `adb shell` 能提权不等于 App 已获得 Root）。
 
-### 从 Root 模块（已停止发布）迁移
+### 从 Root 模块迁移
 
-模块不再提供新版本发布，已安装用户可继续使用最终版 `TierNest-v1.1.0-et2.6.4-arm64.zip`。建议迁移到 App 的 Root 模式：
+继续使用模块的用户可在管理器中覆盖安装通用 ZIP。切换到 App 的 Root 模式时，按以下步骤迁移。
 
 1. 先在原 TierNest WebUI 停止服务，再到 Root 管理器停用旧模块，避免重复内核和路由；
 2. 在 App「设置 → 备份与迁移」完整导入旧模块快照，包括 TOML、命令参数、设置、家庭记录与历史备份；原模块不会被修改或删除；
@@ -100,19 +100,19 @@ rc09 优化多节点拓扑、状态采样与路由计算。维护者签名 APK�
 # 独立 CI 测试包：独立包名与签名
 ./scripts/build-android.sh --ci
 
-# 通用 Root 模块 ZIP（模块已停止发布，源码仍在仓库）
+# 通用 arm64 Root 模块 ZIP
 ./scripts/build-module.sh
 ```
 
 App 构建环境：Linux x86_64、JDK 17、Android SDK 36、NDK `28.2.13676358`、Rust `1.95.0`、clang/libclang、curl、unzip、Python 3。脚本会运行 Root 回归、JVM 测试、Lint、双架构 VPN 源码编译和 R8 优化构建，上游下载与依赖校验值均已固定。
 
-Root 与 VPN 内核均固定到 EasyTier **2.7.0**（上游标为预发布版）。
+Root 与 VPN 内核均固定到 EasyTier **2.7.2** 正式版。
 此版本不再接受旧 WireGuard 入口 `client_cidr` / `wg://host:port/CIDR`，
 或仅 token 的 `--config-server` 参数；使用这些高级配置时需先按上游说明迁移。
 TierNest 不会为升级内核而自动重写已有 TOML、网络身份或运行偏好。
-保留的模块源码同步到 `1.1.1-et2.7.0`，仍只构建一个 arm64 通用 ZIP，不恢复设备专用发布。
+模块版本来自 `module/module.prop`，手机和平板共用一个 arm64 ZIP。
 
-> 官方发布使用测试签名密钥，密钥不入库。自行构建的 APK 签名不同，覆盖安装前请先导出配置；GitHub Actions 构建产物用于代码验证，不替代维护者发布包。
+> 发布 APK 使用固定维护者签名。普通 CI 包使用独立包名和测试签名，可与维护者版本并存。构建细节见[发布流程](docs/RELEASING.md)。
 
 完整说明见 [android/README.md](android/README.md)、[native/vpn/README.md](native/vpn/README.md) 与 [开发注意事项](开发注意事项.md)。
 
@@ -122,7 +122,7 @@ TierNest 不会为升级内核而自动重写已有 TOML、网络身份或运行
 | --- | --- |
 | [android/README.md](android/README.md) | App 使用、诊断日志、配置与备份、构建、验证范围 |
 | [android/PLAN.zh-CN.md](android/PLAN.zh-CN.md) | App 方案与验证记录 |
-| [module/README.md](module/README.md) | 模块安装升级、管理功能、文件与命令（模块已停止发布） |
+| [module/README.md](module/README.md) | 模块安装升级、管理功能、文件与命令 |
 | [CHANGELOG.md](CHANGELOG.md) | 版本历史 |
 | [TierNest-故障与踩坑记录.md](TierNest-故障与踩坑记录.md) | 故障与踩坑记录 |
 | [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | 第三方组件与许可声明 |
@@ -142,7 +142,7 @@ TierNest 不会为升级内核而自动重写已有 TOML、网络身份或运行
 
 ## 致谢
 
-- [EasyTier](https://github.com/EasyTier/EasyTier) — 组网核心（v2.7.0）。
+- [EasyTier](https://github.com/EasyTier/EasyTier) — 组网核心（v2.7.2）。
 - [Miuix](https://github.com/compose-miuix-ui/miuix) — 澎湃风格 UI 组件。
 - [interstellar-proxy](https://github.com/zn0wii/interstellar-proxy) — 星际控制台主题的视觉参考。
 - [Liquid-Glass-Android](https://github.com/QWEA0/Liquid-Glass-Android) — 液态玻璃材质的视觉参考；TierNest 使用独立 Compose 实现，不引入其 View 库。

@@ -24,7 +24,9 @@ def done(code=0, output=''):
     sys.exit(code)
 def val(key): return a[a.index(key)+1]
 if a[:2] == ['link', 'show']: done()
-if '-o' in a and 'addr' in a: done(output='7: tiernest0 inet 10.77.0.2/24 scope global tiernest0')
+if '-o' in a and 'addr' in a:
+    if os.environ.get('MISSING_TUN'): done(1)
+    done(output=os.environ.get('TUN_ADDRESSES', '7: tiernest0 inet 10.77.0.2/24 scope global tiernest0'))
 if a[:2] == ['rule', 'show']:
     if os.environ.get('FAIL_RULE_READ'): done(1)
     done(output='\n'.join(f"{r[0]}: {r[2] if len(r) > 2 else 'from all'} lookup {r[1]}" for r in s['rules']))
@@ -129,6 +131,14 @@ class EngineTest(unittest.TestCase):
         self.assertIn('203.0.113.0/24', state['routes']['20110'])
         self.assertFalse(any('flush' in c for c in state['calls']))
         self.assertIn(['-4', 'rule', 'add', 'pref', '9979', 'lookup', '20111'], state['calls'])
+
+    def test_status_reads_the_first_address_once_and_clears_it_while_waiting_for_dhcp(self):
+        result = self.run_shell('tn_pid=123; engine_status; TUN_ADDRESSES="" engine_status; MISSING_TUN=1 engine_status',
+                                extra={'TUN_ADDRESSES': '7: tiernest0    inet 10.77.0.7/24 scope global tiernest0\n'
+                                                        '7: tiernest0    inet 10.77.0.8/24 scope global tiernest0'})
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(['cidr=10.77.0.7/24', 'cidr='], [line for line in result.stdout.splitlines() if line.startswith('cidr=')])
+        self.assertEqual([['-o', '-4', 'addr', 'show', 'dev', 'tiernest0']] * 3, self.state()['calls'])
 
     def test_partial_failure_rolls_back_only_our_changes(self):
         result = self.run_shell('sync_routes', extra={'FAIL_CIDR': '198.51.100.0/24'})

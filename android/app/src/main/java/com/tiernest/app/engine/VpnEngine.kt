@@ -37,17 +37,17 @@ class VpnEngine(private val context: Context) {
         withContext(Dispatchers.IO) {
             check(VpnService.prepare(context) == null) { "请先在 App 中授权 VPN 连接" }
             stopLocked()
-            val effective = ConfigCodec.effective(config, ConnectionMode.VPN, DeviceName.current(context))
-            mtu = ConfigCodec.form(effective).mtu.toInt() // Validated together with the native configuration.
-            NativeVpn.validate(effective)
-            NativeVpn.start(effective)
+            val prepared = ConfigCodec.prepare(config, ConnectionMode.VPN, DeviceName.current(context))
+            mtu = prepared.form.mtu.toInt()
+            // start parses and validates the TOML before it creates a runtime.
+            NativeVpn.start(prepared.text)
             started = true; owner = nextOwner
         }
     }
 
-    suspend fun status(): EngineStatus = mutex.withLock {
+    suspend fun status(cachedCidr: String = ""): EngineStatus = mutex.withLock {
         if (!started) return@withLock EngineStatus()
-        snapshot = withContext(Dispatchers.IO) { NativeSnapshotCodec.decode(NativeVpn.snapshot()) }
+        snapshot = withContext(Dispatchers.IO) { NativeSnapshotCodec.decode(NativeVpn.snapshot(cachedCidr)) }
         check(!snapshot.failed) { "EasyTier VPN 实例退出，请检查网络配置" }
         snapshot.status
     }

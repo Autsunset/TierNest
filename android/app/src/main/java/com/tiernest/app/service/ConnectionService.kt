@@ -135,6 +135,9 @@ class ConnectionService : VpnService() {
                 for (ignored in events) {
                     delay(400) // Merge bursts of address, network and VPN callbacks.
                     operations.withLock {
+                        // The conflated channel can still hold one callback from
+                        // the delay or lock wait. This pass reads the latest state.
+                        events.tryReceive()
                         if (externalWakePending.getAndSet(false)) maintenancePolicy.externalWake()
                         attempt { reconcile() }
                     }
@@ -349,7 +352,10 @@ class ConnectionService : VpnService() {
     }
 
     private suspend fun sample(syncRoutes: Boolean = false, refreshPeers: Boolean = false, readyStatus: EngineStatus? = null) {
-        val status = readyStatus ?: backendStatus()
+        val previous = topologySample
+        val refresh = topologyPolicy.needed(SystemClock.elapsedRealtime(), syncRoutes || refreshPeers || previous == null)
+        val cachedCidr = if (refresh) "" else previous?.cidr.orEmpty()
+        val status = readyStatus ?: backendStatus(cachedCidr)
         check(status.alive) { "核心进程已退出" }
         // Finish the in-flight reply on pause, then stop before another peer
         // query or network scan. Background routing maintenance still runs.
@@ -357,8 +363,7 @@ class ConnectionService : VpnService() {
             lastSample = null
             return
         }
-        val previous = topologySample
-        if (topologyPolicy.needed(SystemClock.elapsedRealtime(), syncRoutes || refreshPeers || previous?.cidr != status.cidr)) {
+        if (refresh || previous?.cidr != status.cidr) {
             val peers = if (runningMode == ConnectionMode.VPN) vpnEngine.peers() else {
                 val response = app.engine.peers()
                 withContext(Dispatchers.Default) { PeerCodec.decode(response) }
@@ -374,7 +379,8 @@ class ConnectionService : VpnService() {
             topologyPolicy.refreshed(SystemClock.elapsedRealtime())
             // A newly advertised subnet seen by the UI should be applied now,
             // without waiting for the slower background maintenance cadence.
-            if (!syncRoutes && previous != null && previous.plan.routes != plan.routes) signalEvent()
+            if (!syncRoutes && previous != null &&
+                (previous.cidr != status.cidr || previous.plan.routes != plan.routes)) signalEvent()
         }
         val topology = checkNotNull(topologySample)
         val peers = topology.peers
@@ -388,14 +394,14 @@ class ConnectionService : VpnService() {
             // changed, the lease vanished, or a bounded forced pass is due.
             val clock = SystemClock.elapsedRealtime()
             val leaseHeld = runningMode != ConnectionMode.ROOT || status.table.isNotBlank()
-            val routeSyncNeeded = maintenancePolicy.routeSyncNeeded(plan.routes, leaseHeld, clock)
+            val routeSyncNeeded = maintenancePolicy.routeSyncNeeded(plan.routes, leaseHeld, clock, status.cidr)
             if (runningMode == ConnectionMode.VPN) {
                 vpnEngine.sync(this, plan.routes)
-                maintenancePolicy.routesSynced(plan.routes, clock)
+                maintenancePolicy.routesSynced(plan.routes, clock, status.cidr)
             } else {
                 if (routeSyncNeeded) {
                     app.engine.sync(plan.routes)
-                    maintenancePolicy.routesSynced(plan.routes, clock)
+                    maintenancePolicy.routesSynced(plan.routes, clock, status.cidr)
                     synced = true
                 }
                 val latest = app.store.load()
@@ -428,7 +434,8 @@ class ConnectionService : VpnService() {
             underlay = network.label, hotspot = routing.hotspot) }
     }
 
-    private suspend fun backendStatus() = if (runningMode == ConnectionMode.VPN) vpnEngine.status() else app.engine.status()
+    private suspend fun backendStatus(cachedCidr: String = "") =
+        if (runningMode == ConnectionMode.VPN) vpnEngine.status(cachedCidr) else app.engine.status()
     private suspend fun stopBackend() {
         coreActive = false
         lastSample = null

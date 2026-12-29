@@ -1,7 +1,7 @@
 # Android 构建与发布
 
 维护者分发 APK 与 CI 验证包使用不同身份。正式版的准入条件见
-[App 发布计划](APP_RELEASE_PLAN.md)。目前目标为 `0.2.0-rc09`，实体设备验收完成前
+[App 发布计划](APP_RELEASE_PLAN.md)。目前目标为 `0.2.0-rc10`，实体设备验收完成前
 保持候选标记。
 
 ## 普通开发与 CI
@@ -16,8 +16,9 @@ bash scripts/build-android.sh --ci
 CI 包可以与维护者包并存；两者配置分别保存。不要同时启动两个 Root 实例，Root
 会话锁仍只允许一个实例管理自有路由。
 
-GitHub Actions 只使用此模式，保持 `contents: read`，动作版本固定到提交 SHA。
-仓库没有发布私钥或私钥密码，流水线不执行发布上传步骤。参见
+GitHub Actions 的 push 和 pull request 使用此模式，保持 `contents: read`，动作版本固定到提交 SHA。
+分发签名仅在 main 分支手动运行 Android 工作流并选择 `signed_release` 时启用。
+签名配置由 Actions secrets 临时提供，发布由维护者单独完成。参见
 [GitHub Actions 安全使用说明](https://docs.github.com/en/actions/reference/security/secure-use)。
 
 ## 维护者签名
@@ -53,14 +54,16 @@ bash scripts/build-android.sh
 - 不含开发者路径、私钥或私有运行文件。
 
 每个 APK 旁生成 `.verification.json`；它只含包与校验信息，不含私钥路径或密码。
-对应 R8 映射按版本和 APK SHA 保存在持久目录，不随构建缓存清理。
+本地构建按版本和 APK SHA 保留对应 R8 映射。使用 Actions 签名时，从同一运行的
+`TierNest-signed-apk` 取 APK 和报告，在一天内下载 `TierNest-signed-r8` 的 `mapping.txt`，
+与 APK 内的 R8 映射 ID 核对后存入仓库外的 `TierNest/symbols/<version>/<apk_sha256>/`。
 
 ## 发布候选包
 
 1. 运行本地检查和适用的设备测试，在发布计划里记录结果与未覆盖项。
 2. 核对暂存内容和源码包，没有配置、原始日志、截图或签名凭据。
 3. 使用版本源 `android/app/build.gradle.kts` 生成版本，提交并创建对应 `app-v<version>` 标签。
-4. 上传维护者 APK、该提交的源码归档、SHA-256 文件与产物核验报告；候选版标记为 prerelease。
+4. 使用 `scripts/build-module.sh` 构建一份通用 arm64 ZIP。上传维护者 APK、通用 ZIP、该提交的源码归档、SHA-256 文件与产物核验报告，候选版标记为 prerelease。
 5. 核对下载端的摘要与构建机一致，再交付测试。
 6. 实体设备验收通过并关闭 P0/P1 问题后，才发布无候选后缀的版本。
 

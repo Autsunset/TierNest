@@ -18,6 +18,41 @@ class ConfigCodecTest {
         assertEquals("default", ConfigCodec.form(ConfigCodec.effective(namedDefault)).name)
     }
 
+    @Test fun fieldProblemsMatchTheRuntimeAndPointToOneCorrectionAtATime() {
+        val missing = NetworkForm(dhcp = false)
+        assertEquals(FormProblem.NAME, missing.problem(ConnectionMode.VPN))
+        val named = missing.copy(name = "fixture")
+        assertEquals(FormProblem.SECRET, named.problem(ConnectionMode.VPN))
+        val manual = named.copy(secret = "synthetic")
+        assertEquals(FormProblem.ADDRESS, manual.problem(ConnectionMode.VPN))
+        assertEquals(FormProblem.UNSAFE_ADDRESS, manual.copy(ipv4 = "127.0.0.1").problem(ConnectionMode.ROOT))
+        val mtu = manual.copy(ipv4 = "10.77.0.9/24", mtu = "9999")
+        assertEquals(FormProblem.MTU, mtu.problem(ConnectionMode.VPN))
+        assertNull(mtu.problem(ConnectionMode.ROOT))
+        assertEquals(FormProblem.MTU, mtu.problem(ConnectionMode.ROOT, mtuEdited = true))
+        val valid = mtu.copy(mtu = "1400", subnets = "198.51.100.0/24")
+        val prepared = ConfigCodec.prepare(ConfigCodec.updateForm(ConfigCodec.template, valid), ConnectionMode.VPN, "fixture")
+        assertEquals("1400", prepared.form.mtu)
+        assertEquals(valid.subnets, prepared.form.subnets)
+        assertEquals("fixture", ConfigCodec.form(prepared.text).hostname)
+    }
+
+    @Test fun endpointEditorChecksProtocolHostPortAndNetworkBoundary() {
+        for (scheme in EndpointKind.protocols) {
+            assertNull(EndpointKind.PEER.validate("$scheme://relay.example.com:11010"))
+        }
+        assertNull(EndpointKind.PEER.validate("wss://[2001:db8::1]:443/relay?path=fixture"))
+        assertNull(EndpointKind.LISTENER.validate("udp://0.0.0.0:11010"))
+        for (bad in listOf("", "tcp://:11010", "tcp://relay.example.com", "udp://[invalid]:3",
+            "tcp://relay.example.com:0", "tcp://relay.example.com:65536", "file:///fixture")) {
+            assertNotNull(bad, EndpointKind.PEER.validate(bad))
+        }
+        assertNull(EndpointKind.SUBNET.validate("198.51.100.0/24"))
+        assertNull(EndpointKind.SUBNET.validate("198.51.100.9/32"))
+        assertTrue(EndpointKind.SUBNET.validate("198.51.100.9/24")!!.contains("198.51.100.0/24"))
+        assertNotNull(EndpointKind.SUBNET.validate("198.51.100.0/33"))
+    }
+
     @Test fun secretsStayDataThroughRoundTrip() {
         val secret = "quo\"te'\n\u0001\t$(touch /tmp/not-executed) `id` # [] \\ 雪"
         val value = ConfigCodec.updateForm(configured(), ConfigCodec.form(configured()).copy(secret = secret))

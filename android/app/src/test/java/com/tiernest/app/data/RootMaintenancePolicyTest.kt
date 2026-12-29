@@ -6,6 +6,17 @@ import org.junit.Test
 class RootMaintenancePolicyTest {
     private val routes = listOf("10.77.0.0/24", "198.51.100.9/32")
 
+    @Test fun changingTheSourceWithinTheSameSubnetRefreshesRoutesAndHotspotImmediately() {
+        val policy = RootMaintenancePolicy()
+        policy.routesSynced(routes, 0, "10.77.0.2/24")
+        policy.hotspotSynced(true, 0)
+        assertFalse(policy.routeSyncNeeded(routes, true, 1, "10.77.0.2/24"))
+        assertTrue(policy.routeSyncNeeded(routes, true, 2, "10.77.0.3/24"))
+        assertTrue(policy.hotspotSyncNeeded(true, HotspotState.ACTIVE, 2))
+        policy.routesSynced(routes, 2, "10.77.0.3/24")
+        assertFalse(policy.routeSyncNeeded(routes, true, 3, "10.77.0.3/24"))
+    }
+
     @Test fun unchangedRoutesSkipSyncUntilTheForcedPass() {
         val policy = RootMaintenancePolicy(forceAfterMs = 1000)
         assertTrue(policy.routeSyncNeeded(routes, leaseHeld = false, now = 0))

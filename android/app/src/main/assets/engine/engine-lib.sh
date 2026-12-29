@@ -311,10 +311,15 @@ start_core() {
 engine_status() {
     if core_alive; then
         printf 'alive=1\npid=%s\n' "$tn_pid"
-        if ip link show dev tiernest0 >/dev/null 2>&1; then
-            printf 'cidr=%s\n' "$(ip -o -4 addr show dev tiernest0 | awk 'NR==1{print $4}')"
-            read -r tn_rx < /sys/class/net/tiernest0/statistics/rx_bytes 2>/dev/null || tn_rx=
-            read -r tn_tx < /sys/class/net/tiernest0/statistics/tx_bytes 2>/dev/null || tn_tx=
+        # One address query also tells us whether the TUN exists. During DHCP
+        # the interface can exist without an IPv4 address, so keep an empty CIDR.
+        if tn_status_addresses=$(ip -o -4 addr show dev tiernest0 2>/dev/null); then
+            read -r tn_status_index tn_status_dev tn_status_family tn_status_cidr tn_status_rest <<EOF
+$tn_status_addresses
+EOF
+            printf 'cidr=%s\n' "$tn_status_cidr"
+            read -r tn_rx 2>/dev/null < /sys/class/net/tiernest0/statistics/rx_bytes || tn_rx=
+            read -r tn_tx 2>/dev/null < /sys/class/net/tiernest0/statistics/tx_bytes || tn_tx=
             printf 'rx=%s\ntx=%s\n' "$tn_rx" "$tn_tx"
         fi
     else printf 'alive=0\n'; fi

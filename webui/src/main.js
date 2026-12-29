@@ -449,6 +449,7 @@ const dom = {
 
   // Header
   versionBadge: document.getElementById('module-version-badge'),
+  coreVersion: document.getElementById('core-version'),
   globalStatePill: document.getElementById('global-state-pill'),
   globalRefreshBtn: document.getElementById('global-refresh-btn'),
 
@@ -1236,6 +1237,8 @@ function updateStatusUI(status, metrics = {}) {
     const shortVer = formatShortVersion(status.module_version);
     dom.versionBadge.textContent = shortVer;
     dom.versionBadge.title = `TierNest Core ${status.module_version}`;
+    const core = status.module_version.match(/-et(\d+\.\d+\.\d+)(?:-|$)/i);
+    if (dom.coreVersion && core) dom.coreVersion.textContent = `EasyTier 内核 v${core[1]}`;
   }
 
   // Overview Hero Card

@@ -1,7 +1,7 @@
 # EasyTier Android VPN bridge
 
-This LGPL-3.0-only Rust crate links EasyTier **2.7.0**, source commit
-`8b7f1f0196edb5b580829ed5f135050fb5853478`. It uses the upstream Android mobile
+This LGPL-3.0-only Rust crate links EasyTier **2.7.2**, source commit
+`2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c`. It uses the upstream Android mobile
 TUN implementation, with Java retaining ownership of each file descriptor.
 It exports a small JNI interface and opens no TCP management port.
 
@@ -10,7 +10,7 @@ subscribes to TUN-ready events for the actual descriptor instead of polling
 whole-network snapshots every 20 ms. Status collection omits unused management
 history and indexes next-hop lookups without changing the Android JSON fields.
 
-EasyTier tags 2.7.0 as a pre-release. Root payloads and this source-built library
+EasyTier v2.7.2 is a stable upstream release. Root payloads and this source-built library
 share the release pins in `scripts/easytier-release.conf`; the build regressions
 check the Cargo manifest/lock against those pins.
 

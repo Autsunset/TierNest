@@ -23,17 +23,15 @@ download_archive() {
   fi
 
   rm "$PART" 2>/dev/null || true
-  if (echo >/dev/tcp/127.0.0.1/7890) >/dev/null 2>&1; then
-    echo "Direct download failed; retrying through 127.0.0.1:7890." >&2
-    HTTPS_PROXY=http://127.0.0.1:7890 \
-    HTTP_PROXY=http://127.0.0.1:7890 \
-    ALL_PROXY=socks5h://127.0.0.1:7890 \
+  if (echo >/dev/tcp/127.0.0.1/20171) >/dev/null 2>&1; then
+    echo "Direct download failed; retrying through 127.0.0.1:20171." >&2
+    HTTPS_PROXY=http://127.0.0.1:20171 \
       curl -fL --retry 3 --connect-timeout 15 --max-time 300 -o "$PART" "$URL"
     mv "$PART" "$ARCHIVE"
     return 0
   fi
 
-  echo "Download failed and proxy 127.0.0.1:7890 is unavailable." >&2
+  echo "Download failed and proxy 127.0.0.1:20171 is unavailable." >&2
   return 1
 }
 

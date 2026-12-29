@@ -80,6 +80,14 @@ jobs:
             dist/TierNest-App-*.apk
             dist/TierNest-App-*.verification.json
           if-no-files-found: error
+      - name: Save the signed build's R8 mapping for local archival
+        if: inputs.signed_release
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: TierNest-signed-r8
+          path: android/app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: error
+          retention-days: 1
       - name: Upload CI test package
         if: ${{ !inputs.signed_release }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

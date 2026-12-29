@@ -115,7 +115,7 @@ import kotlinx.coroutines.launch
     val remoteCount = remember(state.peers) { state.peers.count { it.hops != 0 } }
     val liquid = LocalAppearance.current.liquid
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        item { SettingsHeader("TierNest", "YOUR PRIVATE NETWORK") }
+        item { SettingsHeader("TierNest", "EasyTier 内核 v${BuildConfig.EASYTIER_VERSION}") }
         if (!liquid) item { ConnectionModePicker(model) }
         item {
             if (liquid) LiquidConnectionHero(state, prefs, onConnect)

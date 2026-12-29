@@ -10,7 +10,7 @@ TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 # Clang resource stdint.h with the NDK copy can suppress both via their guard.
 export CLANG_PATH="$TOOLCHAIN/clang"
 export LIBCLANG_PATH="$TOOLCHAIN/../lib"
-export CARGO_TARGET_DIR="$ROOT/.cache/vpn-target"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/.cache/vpn-target}"
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2}
 export CARGO_NET_GIT_FETCH_WITH_CLI=true
 export PROTOC="$ROOT/.cache/protoc/bin/protoc"

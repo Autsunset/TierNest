@@ -10,10 +10,32 @@ data class NetworkForm(
     val subnets: String = "",
     val instanceName: String = "tiernest", val listeners: List<String> = emptyList(),
     val mtu: String = "1380", val features: Map<String, Boolean> = FeatureOptions.defaults,
-)
+    val hasCredential: Boolean = false,
+) {
+    fun problem(mode: ConnectionMode, mtuEdited: Boolean = false): FormProblem? {
+        if (name.isBlank()) return FormProblem.NAME
+        if (secret.isEmpty() && !hasCredential) return FormProblem.SECRET
+        if (!dhcp || ipv4.isNotBlank()) {
+            val address = RoutePlanner.cidr(ipv4.trim()) ?: return FormProblem.ADDRESS
+            if (!RoutePlanner.safe(address)) return FormProblem.UNSAFE_ADDRESS
+        }
+        if ((mode == ConnectionMode.VPN || mtuEdited) && mtu.toIntOrNull() !in 576..9000) return FormProblem.MTU
+        return null
+    }
+}
+
+enum class FormProblem(val message: String) {
+    NAME("请填写组网名称"),
+    SECRET("请填写组网密钥"),
+    ADDRESS("请填写有效的虚拟 IPv4 地址，例如 10.77.0.2/24"),
+    UNSAFE_ADDRESS("虚拟 IPv4 不能使用回环、链路本地、多播、默认路由或小于 /8 的网段"),
+    MTU("MTU 请输入 576–9000"),
+}
+
+class PreparedConfig(val text: String, val form: NetworkForm)
 
 object FeatureOptions {
-    // Defaults from the pinned EasyTier 2.7.0 gen_default_flags().
+    // Defaults in the pinned EasyTier easytier-proto/proto/common.proto.
     val defaults = linkedMapOf("enable_encryption" to true, "enable_ipv6" to true,
         "latency_first" to false, "disable_p2p" to false, "bind_device" to true,
         "private_mode" to false, "disable_udp_hole_punching" to false,
@@ -91,9 +113,10 @@ object ConfigCodec {
         append('"')
     }
 
+    fun form(text: String): NetworkForm = form(parse(text))
+
     @Suppress("UNCHECKED_CAST")
-    fun form(text: String): NetworkForm {
-        val config = parse(text)
+    private fun form(config: Map<String, Any>): NetworkForm {
         val identity = config["network_identity"] as? Map<String, Any> ?: emptyMap()
         val peers = config["peer"] as? List<Map<String, Any>> ?: emptyList()
         val proxies = config["proxy_network"] as? List<Map<String, Any>> ?: emptyList()
@@ -110,29 +133,39 @@ object ConfigCodec {
             listeners = (config["listeners"] as? List<*>)?.filterIsInstance<String>().orEmpty(),
             mtu = flags["mtu"]?.toString() ?: "1380",
             features = FeatureOptions.defaults.mapValues { (key, default) -> flags[key] as? Boolean ?: default },
+            hasCredential = config.containsKey("credential"),
         )
     }
 
     @Suppress("UNCHECKED_CAST")
     fun updateForm(text: String, form: NetworkForm): String {
         val config = parse(text)
-        val before = ConfigCodec.form(text)
-        val identity = (config["network_identity"] as? Map<String, Any>).orEmpty().toMutableMap()
-        identity["network_name"] = form.name.trim()
-        identity["network_secret"] = form.secret
-        config["network_identity"] = identity
-        if (form.hostname.isBlank()) config.remove("hostname") else config["hostname"] = form.hostname.trim()
-        config["dhcp"] = form.dhcp
-        if (form.ipv4.isBlank()) config.remove("ipv4") else config["ipv4"] = form.ipv4.trim()
-        // Preserve per-peer / per-subnet options for unchanged entries.
-        fun rows(key: String, field: String, input: String): List<Map<String, Any>> {
-            val old = (config[key] as? List<Map<String, Any>>).orEmpty().associateBy { it[field] }
-            return input.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct().map {
-                old[it] ?: mapOf(field to it)
-            }
+        val before = ConfigCodec.form(config)
+        if (form == before) return text
+        if (form.name != before.name || form.secret != before.secret) {
+            val identity = (config["network_identity"] as? Map<String, Any>).orEmpty().toMutableMap()
+            if (form.name != before.name) identity["network_name"] = form.name.trim()
+            if (form.secret != before.secret) identity["network_secret"] = form.secret
+            config["network_identity"] = identity
         }
-        config["peer"] = rows("peer", "uri", form.peers)
-        config["proxy_network"] = rows("proxy_network", "cidr", form.subnets)
+        if (form.hostname != before.hostname) {
+            if (form.hostname.isBlank()) config.remove("hostname") else config["hostname"] = form.hostname.trim()
+        }
+        if (form.dhcp != before.dhcp) config["dhcp"] = form.dhcp
+        if (form.ipv4 != before.ipv4) {
+            if (form.ipv4.isBlank()) config.remove("ipv4") else config["ipv4"] = form.ipv4.trim()
+        }
+        // Existing rows with the same address may carry different options.
+        fun rows(key: String, field: String, input: String): List<Map<String, Any>> {
+            val old = (config[key] as? List<Map<String, Any>>).orEmpty()
+                .groupBy { it[field] }.mapValues { it.value.iterator() }
+            return input.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.map { value ->
+                val matches = old[value]
+                if (matches != null && matches.hasNext()) matches.next() else mapOf(field to value)
+            }.toList()
+        }
+        if (form.peers != before.peers) config["peer"] = rows("peer", "uri", form.peers)
+        if (form.subnets != before.subnets) config["proxy_network"] = rows("proxy_network", "cidr", form.subnets)
         if (form.instanceName != before.instanceName) config["instance_name"] = form.instanceName.trim().ifBlank { "tiernest" }
         if (form.listeners != before.listeners) config["listeners"] = form.listeners
         val flags = (config["flags"] as? Map<String, Any>).orEmpty().toMutableMap()
@@ -149,33 +182,29 @@ object ConfigCodec {
     }
 
     @Suppress("UNCHECKED_CAST")
-    fun renameEntry(text: String, group: String, old: String, replacement: String, index: Int = -1): String {
+    fun editEntry(text: String, group: String, old: String, replacement: String?, index: Int = -1): String {
         require(group in setOf("peer", "proxy_network"))
         val field = if (group == "peer") "uri" else "cidr"
         val document = parse(text)
         val rows = document[group] as? List<Map<String, Any>> ?: error("原条目已不存在，请重新加载")
         val target = if (index < 0) rows.indexOfFirst { it[field] == old } else index
         require(target in rows.indices && rows[target][field] == old) { "原条目已变化，请重新打开编辑" }
-        document[group] = rows.mapIndexed { position, entry -> if (position == target) entry + (field to replacement) else entry }
+        if (replacement == old) return text
+        val updated = rows.toMutableList()
+        if (replacement == null) updated.removeAt(target)
+        else updated[target] = rows[target] + (field to replacement)
+        document[group] = updated
         return encode(document)
     }
 
+    fun effective(text: String, mode: ConnectionMode = ConnectionMode.ROOT, defaultHostname: String? = null): String =
+        prepare(text, mode, defaultHostname).text
+
     @Suppress("UNCHECKED_CAST")
-    fun effective(text: String, mode: ConnectionMode = ConnectionMode.ROOT, defaultHostname: String? = null): String {
+    fun prepare(text: String, mode: ConnectionMode, defaultHostname: String?): PreparedConfig {
         val config = parse(text)
-        val form = form(text)
-        require(form.name.isNotBlank()) { "请先填写网络名称" }
-        require(form.secret.isNotEmpty() || config.containsKey("credential")) { "请填写组网密钥" }
-        require(form.dhcp || RoutePlanner.cidr(form.ipv4) != null) { "请启用 DHCP 或填写有效的虚拟 IPv4/CIDR" }
-        if (form.ipv4.isNotBlank()) {
-            require(RoutePlanner.cidr(form.ipv4)?.let(RoutePlanner::safe) == true) {
-                "虚拟 IPv4 不能使用回环、链路本地、多播、默认路由或小于 /8 的网段"
-            }
-        }
-        if (mode == ConnectionMode.VPN) {
-            val mtu = form.mtu.toIntOrNull()
-            require(mtu != null && mtu in 576..9000) { "VPN 模式的 MTU 请输入 576–9000；不能与系统接口使用不同值" }
-        }
+        val form = form(config)
+        form.problem(mode)?.let { throw IllegalArgumentException(it.message) }
         require((config["exit_nodes"] as? List<*>)?.isNotEmpty() != true) { "与 VPN 共存模式不支持出口节点；请先在配置中移除 exit_nodes" }
         require(!config.containsKey("ipv6")) { "首版仅管理 IPv4 虚拟路由；暂不支持 ipv6 字段" }
         val flags = (config["flags"] as? Map<String, Any>).orEmpty().toMutableMap()
@@ -194,6 +223,6 @@ object ConfigCodec {
         if (mode == ConnectionMode.VPN) flags["bind_device"] = false
         config["flags"] = flags
         config["rpc_portal"] = "127.0.0.1:15888"
-        return encode(config)
+        return PreparedConfig(encode(config), form)
     }
 }

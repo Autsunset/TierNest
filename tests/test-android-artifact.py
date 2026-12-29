@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import hashlib
 import importlib.util
+import json
 from pathlib import Path
 import struct
 import tempfile
@@ -60,7 +61,7 @@ class ArtifactTest(unittest.TestCase):
         self.assertTrue(artifact.elf_errors(b'not an ELF'))
         self.assertTrue(artifact.elf_errors(self.elf()[:80]))
 
-    def inspect_payloads(self, payloads=None, sums=None):
+    def inspect_payloads(self, payloads=None, sums=None, vpn_version='2.7.2', missing_abi=None):
         payloads = PAYLOADS if payloads is None else payloads
         with tempfile.TemporaryDirectory(prefix='tiernest-apk-pins-') as directory:
             root = Path(directory)
@@ -70,7 +71,8 @@ class ArtifactTest(unittest.TestCase):
             signer = 'a' * 64
             (root / 'android/release-cert.sha256').write_text(signer + '\n')
             (root / 'scripts/easytier-release.conf').write_text(
-                'EASYTIER_VERSION=2.7.0\n'
+                'EASYTIER_VERSION=2.7.2\n'
+                f'EASYTIER_REVISION={"b" * 40}\n'
                 f'EASYTIER_CORE_SHA256={hashlib.sha256(PAYLOADS["easytier-core"]).hexdigest()}\n'
                 f'EASYTIER_CLI_SHA256={hashlib.sha256(PAYLOADS["easytier-cli"]).hexdigest()}\n'
             )
@@ -79,8 +81,15 @@ class ArtifactTest(unittest.TestCase):
                 for name, data in payloads.items():
                     archive.writestr('assets/engine/' + name, data)
                 archive.writestr('assets/engine/SHA256SUMS', manifest(payloads) if sums is None else sums)
+                revision = 'b' * 40
+                source = f'git+https://github.com/EasyTier/EasyTier.git?rev={revision}#{revision}'
+                archive.writestr('assets/licenses/rust/dependencies.json', json.dumps([
+                    dict(name=name, version=vpn_version, source=source)
+                    for name in ['easytier', 'easytier-core', 'easytier-proto']
+                ]))
                 for abi in ['arm64-v8a', 'x86_64']:
-                    archive.writestr(f'lib/{abi}/libtiernest_vpn.so', self.elf())
+                    library = 'other' if abi == missing_abi else 'tiernest_vpn'
+                    archive.writestr(f'lib/{abi}/lib{library}.so', self.elf())
             signed = f'Signer #1 certificate SHA-256 digest: {signer}\n'
             badging = ("package: name='com.tiernest.app' versionCode='17' versionName='0.2.0-rc07'\n"
                        "sdkVersion:'26'\ntargetSdkVersion:'36'\n")
@@ -96,7 +105,16 @@ class ArtifactTest(unittest.TestCase):
                 return result
 
     def test_apk_root_payloads_match_both_manifest_and_repository_pins(self):
-        self.assertEqual('0.2.0-rc07', self.inspect_payloads()['version'])
+        report = self.inspect_payloads()
+        self.assertEqual('0.2.0-rc07', report['version'])
+        self.assertEqual('2.7.2', report['easytier_version'])
+        self.assertEqual('b' * 40, report['easytier_revision'])
+
+    def test_stale_vpn_dependencies_and_missing_vpn_abi_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'VPN dependencies'):
+            self.inspect_payloads(vpn_version='2.7.0')
+        with self.assertRaisesRegex(ValueError, 'missing VPN library'):
+            self.inspect_payloads(missing_abi='arm64-v8a')
 
     def test_self_consistent_stale_root_core_or_cli_is_rejected(self):
         for name in ['easytier-core', 'easytier-cli']:

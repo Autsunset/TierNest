@@ -1,12 +1,12 @@
 # TierNest Android App
 
-**0.2.0-rc09 候选版** · Android 8.0+ · Kotlin / Jetpack Compose · EasyTier 2.7.0
+**0.2.0-rc10 候选版** · Android 8.0+ · Kotlin / Jetpack Compose · EasyTier 2.7.2
 
 独立组网 App，可在首页选择 **VPN 模式**或 **Root 模式**。不需要先刷入模块。
 新安装默认 VPN；从早期 Root 版升级保留原模式、TOML、主题和运行偏好。
-本次优化节点拓扑、路由计算、采样和界面绘制。维护者签名包见 Releases，候选标记保留到实体设备验收完成。
+概览和「设置 → 关于 TierNest」显示内置内核版本。维护者签名包见 Releases，候选标记保留到实体设备验收完成。
 
-Root 二进制与 VPN 库统一使用固定提交的 EasyTier 2.7.0，上游将其标为预发布版。
+Root 核心、CLI 与 VPN 库统一使用 EasyTier 2.7.2 正式版。
 版本、源码提交与官方包/二进制 SHA-256 记录在 `scripts/easytier-release.conf`；
 构建时核验，连接和状态采样时不增加版本检查。
 旧 `vpn_portal.client_cidr` / `wg://host:port/CIDR` 和仅 token 的
@@ -54,7 +54,9 @@ Root 模式可选择让 Wi-Fi 热点设备单向访问组网。
 ## 安装使用
 
 从 [GitHub Releases](https://github.com/Autsunset/TierNest/releases) 下载 APK。
-填写网络名称、密钥、节点 URI，并选择 DHCP 或静态 IPv4，保存后连接。
+在「组网 → 基本」填入名称、密钥和本机信息，选择 DHCP 或静态 IPv4。
+在「节点」选择协议后填写主机和端口，也可粘贴完整 URI。实例名称与 MTU 位于「参数」。
+点「验证」检查配置，字段有误时会跳回对应页。连接期间可选「仅保存」或「保存并应用」。
 VPN 模式首次弹出 Android 授权；Root 模式由 Root 管理器授权 **App**。
 仅 `adb shell` 能提权的环境不等于 App 已获 Root。
 
@@ -210,13 +212,13 @@ sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
 ```
 
 脚本运行 Root 回归、JVM 测试、Lint、双架构 VPN 源码编译和 R8 优化构建。
-CI 模式输出 `dist/TierNest-CI-v0.2.0-rc09-ci.apk`；维护者发布模式输出
-`dist/TierNest-App-v0.2.0-rc09.apk`。上游下载、Cargo 依赖、工具版本和
+CI 模式输出 `dist/TierNest-CI-v0.2.0-rc10-ci.apk`，维护者发布模式输出
+`dist/TierNest-App-v0.2.0-rc10.apk`。上游下载、Cargo 依赖、工具版本和
 Gradle 分发包校验值已固定。VPN 编译与修改说明见 [native/vpn](../native/vpn/README.md)。
 
-候选包采用 Release 优化且不可调试。维护者包保留已发布 APK 的签名身份，私钥现由
-仓库外的独立发布密钥库保管，保持覆盖升级；历史证书名称不作更换。CI 不接触发布
-私钥，使用独立签名、`com.tiernest.app.ci` 包名和「TierNest CI」应用名，可与维护者
+候选包采用 Release 优化且不可调试。维护者包沿用既有 APK 的签名身份，可在本地或
+通过 main 分支的手动签名工作流构建。普通 CI 使用独立签名、
+`com.tiernest.app.ci` 包名和「TierNest CI」应用名，可与维护者
 包并存。CI 不替代维护者安装包。普通源码验证使用 `--ci`；发布构建缺少私有签名
 配置会拒绝生成可发布产物。具体步骤见 [发布流程](../docs/RELEASING.md)。
 
@@ -225,6 +227,9 @@ Gradle 分发包校验值已固定。VPN 编译与修改说明见 [native/vpn](.
 指定备份位置。导出的报告含 APK 校验值，用于匹配准确的映射；清理构建缓存不会删除它们。
 
 ## 验证范围
+
+rc10 已通过本地 JVM、原生库、Root 与热点脚本、APK 核验逻辑和 14 个模块升级迁移场景。
+500 条合成路由下的 VPN 概览采样数据见[验证记录](../docs/APP_RELEASE_PLAN.md)。
 
 rc09 已完成 135 项 JVM 测试、82 项发版脚本测试、Release Lint、签名及 APK 隐私与产物检查。
 2,000 组合成路由输入的接管与排除结果与 rc08 一致。

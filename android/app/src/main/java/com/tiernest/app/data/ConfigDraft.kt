@@ -10,9 +10,9 @@ data class ConfigDraft(
     val dirty get() = document != savedText || (tab != ConfigTab.SOURCE && form != documentForm)
     fun payload(): String = if (tab == ConfigTab.SOURCE || form == documentForm) document else ConfigCodec.updateForm(document, form)
     fun edit(change: (NetworkForm) -> NetworkForm) = copy(form = change(form), revision = revision + 1)
-    fun editText(text: String) = copy(document = text, revision = revision + 1)
-    fun renameEntry(group: String, old: String, replacement: String, index: Int = -1): ConfigDraft {
-        val text = ConfigCodec.renameEntry(payload(), group, old, replacement, index)
+    fun editText(text: String) = copy(document = text, documentForm = null, revision = revision + 1)
+    fun editEntry(group: String, old: String, replacement: String?, index: Int = -1): ConfigDraft {
+        val text = ConfigCodec.editEntry(payload(), group, old, replacement, index)
         val parsed = ConfigCodec.form(text)
         return copy(document = text, form = parsed, documentForm = parsed, revision = revision + 1)
     }
@@ -20,7 +20,8 @@ data class ConfigDraft(
         if (next == tab) return this
         if (tab == ConfigTab.SOURCE || next == ConfigTab.SOURCE) {
             val text = payload()
-            val parsed = ConfigCodec.form(text) // A parse error keeps the current editor intact.
+            // Browsing the source and returning without edits needs no TOML parser.
+            val parsed = if (text == document && documentForm != null) documentForm else ConfigCodec.form(text)
             return copy(document = text, form = parsed, documentForm = parsed, tab = next, revision = revision + 1)
         }
         return copy(tab = next)

@@ -7,6 +7,10 @@ plugins {
 }
 
 val ciSigning = providers.gradleProperty("tiernestCiSigning").orNull == "true"
+val easyTierVersion = Properties().apply {
+    rootProject.file("../scripts/easytier-release.conf").inputStream().use(::load)
+}.getProperty("EASYTIER_VERSION")
+require(easyTierVersion.matches(Regex("""\d+\.\d+\.\d+"""))) { "Invalid EasyTier release version" }
 val privateSigningFile = file(System.getenv("TIERNEST_SIGNING_PROPERTIES") ?: (
     (System.getenv("XDG_DATA_HOME") ?: "${System.getProperty("user.home")}/.local/share") +
         "/TierNest/signing/release.properties"))
@@ -22,8 +26,9 @@ android {
         applicationId = if (ciSigning) "com.tiernest.app.ci" else "com.tiernest.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 19
-        versionName = "0.2.0-rc09" + if (ciSigning) "-ci" else ""
+        versionCode = 20
+        versionName = "0.2.0-rc10" + if (ciSigning) "-ci" else ""
+        buildConfigField("String", "EASYTIER_VERSION", "\"$easyTierVersion\"")
         manifestPlaceholders["appLabel"] = if (ciSigning) "TierNest CI" else "TierNest"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }

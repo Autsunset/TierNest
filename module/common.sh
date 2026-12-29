@@ -510,9 +510,9 @@ get_toml_string() {
             if (line ~ "^[[:space:]]*" wanted "[[:space:]]*=") {
                 sub(/^[^=]*=[[:space:]]*/, "", line)
                 gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
-                if (line ~ /^\".*\"$/) {
-                    sub(/^\"/, "", line)
-                    sub(/\"$/, "", line)
+                if (line ~ /^".*"$/) {
+                    sub(/^"/, "", line)
+                    sub(/"$/, "", line)
                 }
                 print line
                 exit

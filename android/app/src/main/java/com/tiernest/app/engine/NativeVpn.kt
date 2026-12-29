@@ -5,7 +5,8 @@ object NativeVpn {
     init { System.loadLibrary("tiernest_vpn") }
     @JvmStatic external fun validate(config: String): Int
     @JvmStatic external fun start(config: String): Int
-    @JvmStatic external fun snapshot(): String
+    /** A matching cached address permits a counters-only sample. Empty forces a full snapshot. */
+    @JvmStatic external fun snapshot(cachedCidr: String): String
     @JvmStatic external fun setTunFd(fd: Int): Int
     @JvmStatic external fun stop(): Int
 }

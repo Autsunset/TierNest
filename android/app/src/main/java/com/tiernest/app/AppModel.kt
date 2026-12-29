@@ -146,8 +146,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     fun editForm(change: (NetworkForm) -> NetworkForm) { editor.update { it.edit(change) }; editorError.value = "" }
     fun editSource(text: String) { editor.update { it.editText(text) }; editorError.value = "" }
-    fun renameEntry(group: String, old: String, replacement: String, index: Int): Boolean = runCatching {
-        editor.update { it.renameEntry(group, old, replacement, index) }; editorError.value = ""
+    fun editEntry(group: String, old: String, replacement: String?, index: Int): Boolean = runCatching {
+        editor.update { it.editEntry(group, old, replacement, index) }; editorError.value = ""
     }.onFailure { editorError.value = it.message ?: "修改失败" }.isSuccess
     fun selectConfigTab(tab: ConfigTab) {
         runCatching { editor.value.select(tab) }.onSuccess { editor.value = it; editorError.value = "" }
@@ -163,30 +163,46 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         editor.value = ConfigDraft.load(text).copy(savedText = config.value, revision = editor.value.revision + 1)
         editorError.value = ""; message.value = "已导入到草稿，保存后生效"
     }
-    fun validateDraft() = task {
-        try { validateConfiguration(editor.value.payload()); editorError.value = ""; message.value = "配置验证通过" }
-        catch (error: Exception) { editorError.value = error.message ?: "配置校验失败"; throw error }
+    fun validateDraft() {
+        val snapshot = editor.value
+        task {
+            try {
+                validateConfiguration(snapshot.payload())
+                if (editor.value.revision == snapshot.revision) {
+                    editorError.value = ""
+                    message.value = "配置验证通过"
+                }
+            } catch (error: Exception) {
+                if (editor.value.revision == snapshot.revision) editorError.value = error.message ?: "配置校验失败"
+                throw error
+            }
+        }
     }
     fun saveDraft(reconnect: Boolean = false) {
         val snapshot = editor.value
-        val text = runCatching { snapshot.payload() }.onFailure { editorError.value = it.message.orEmpty() }.getOrNull() ?: return
-        task { save(text, snapshot.revision, reconnect) }
+        task { save(snapshot, reconnect) }
     }
-    private suspend fun save(text: String, revision: Long, reconnect: Boolean) {
+    private suspend fun save(snapshot: ConfigDraft, reconnect: Boolean) {
         try {
-        validateConfiguration(text)
-        val old = app.store.readConfig()
-        if (old != ConfigCodec.template && old != text) backupConfiguration(old)
-        app.store.writeConfig(text)
-        config.value = text
-        editor.update { it.acknowledge(text, revision) }
-        editorError.value = ""
-        message.value = "配置已保存${if (app.store.load().requested) "，重新连接后生效" else ""}"
-        if (reconnect) withContext(Dispatchers.Main) {
-            ConnectionService.reconnect(app)
-            message.value = "配置已保存，按当前运行方式重新应用"
+            val text = snapshot.payload()
+            validateConfiguration(text)
+            val old = app.store.readConfig()
+            if (old != ConfigCodec.template && old != text) backupConfiguration(old)
+            app.store.writeConfig(text)
+            config.value = text
+            editor.update { it.acknowledge(text, snapshot.revision) }
+            editorError.value = ""
+            message.value = "配置已保存${if (app.store.load().requested) "，重新连接后生效" else ""}"
+            if (reconnect) withContext(Dispatchers.Main) {
+                if (app.store.load().requested) {
+                    ConnectionService.reconnect(app)
+                    message.value = "配置已保存，按当前运行方式重新应用"
+                }
+            }
+        } catch (error: Exception) {
+            if (editor.value.revision == snapshot.revision) editorError.value = error.message ?: "保存失败"
+            throw error
         }
-        } catch (error: Exception) { editorError.value = error.message ?: "保存失败"; throw error }
     }
 
     fun backup() = task { message.value = "备份已保存：${backupConfiguration(app.store.readConfig())}" }
