@@ -61,7 +61,7 @@ class ArtifactTest(unittest.TestCase):
         self.assertTrue(artifact.elf_errors(b'not an ELF'))
         self.assertTrue(artifact.elf_errors(self.elf()[:80]))
 
-    def inspect_payloads(self, payloads=None, sums=None, vpn_version='2.7.2', missing_abi=None):
+    def inspect_payloads(self, payloads=None, sums=None, vpn_version='2.7.2', missing_abi=None, missing_scheme=None):
         payloads = PAYLOADS if payloads is None else payloads
         with tempfile.TemporaryDirectory(prefix='tiernest-apk-pins-') as directory:
             root = Path(directory)
@@ -90,11 +90,13 @@ class ArtifactTest(unittest.TestCase):
                 for abi in ['arm64-v8a', 'x86_64']:
                     library = 'other' if abi == missing_abi else 'tiernest_vpn'
                     archive.writestr(f'lib/{abi}/lib{library}.so', self.elf())
-            signed = f'Signer #1 certificate SHA-256 digest: {signer}\n'
+            signed = ''.join(f'Verified using v{version} scheme (fixture): {str(version != missing_scheme).lower()}\n'
+                             for version in (1, 2, 3))
+            signed += f'Signer #1 certificate SHA-256 digest: {signer}\n'
             badging = ("package: name='com.tiernest.app' versionCode='17' versionName='0.2.0-rc07'\n"
                        "sdkVersion:'26'\ntargetSdkVersion:'36'\n")
             with mock.patch.object(artifact, 'ROOT', root), \
-                    mock.patch.object(artifact.subprocess, 'check_output', side_effect=[signed, badging]), \
+                    mock.patch.object(artifact.subprocess, 'check_output', side_effect=[signed, badging]) as output, \
                     mock.patch.object(artifact.subprocess, 'run') as zipalign:
                 try:
                     result = artifact.inspect(apk, root / 'mock-sdk', 'release')
@@ -102,7 +104,16 @@ class ArtifactTest(unittest.TestCase):
                     zipalign.assert_not_called()
                     raise
                 zipalign.assert_called_once()
+                verify = output.call_args_list[0].args[0]
+                self.assertIn('--verbose', verify)
+                self.assertEqual('23', verify[verify.index('--min-sdk-version') + 1])
                 return result
+
+    def test_release_requires_all_three_signature_schemes(self):
+        self.assertEqual(['v1', 'v2', 'v3'], self.inspect_payloads()['signature_schemes'])
+        for version in (1, 2, 3):
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, 'signatures'):
+                self.inspect_payloads(missing_scheme=version)
 
     def test_apk_root_payloads_match_both_manifest_and_repository_pins(self):
         report = self.inspect_payloads()

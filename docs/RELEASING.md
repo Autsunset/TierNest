@@ -1,7 +1,7 @@
 # Android 构建与发布
 
 维护者分发 APK 与 CI 验证包使用不同身份。正式版的准入条件见
-[App 发布计划](APP_RELEASE_PLAN.md)。目前目标为 `0.2.0-rc10`，实体设备验收完成前
+[App 发布计划](APP_RELEASE_PLAN.md)。目前目标为 `0.2.0-rc11`，实体设备验收完成前
 保持候选标记。
 
 ## 普通开发与 CI
@@ -29,9 +29,12 @@ GitHub Actions 的 push 和 pull request 使用此模式，保持 `contents: rea
 `keyAlias`、`keyPassword`。目录权限设为 `0700`，文件与密钥库设为 `0600`。
 不要在命令行参数、CI 日志或仓库文件中填入真实密码。
 
-维护者密钥库保留 alpha 版本已使用的私钥和证书身份；重新加密保管并更换别名不会
-改变安装签名。历史证书名称保留，以兼容已有安装。禁止直接生成另一把钥匙替换
-它：签名改变可能破坏覆盖升级。发布证书 SHA-256 固定于
+从 rc11 开始，所有支持的 Android 版本统一使用 `TierNest Release` 证书签署 V1、V2、V3。
+rc10 及更早的维护者包使用旧证书，首次迁移需要[备份后重装](../README.md#独立-app)。
+以后发布应复用相同私钥。GitHub Actions 从仓库 Secrets 读取 `TIERNEST_KEYSTORE_BASE64`、
+`TIERNEST_STORE_PASSWORD`、`TIERNEST_KEY_ALIAS` 和 `TIERNEST_KEY_PASSWORD`。
+本地备份应包括 PKCS#12 密钥库和配套属性文件，恢复时核对 `storeFile` 路径。
+发布证书 SHA-256 固定于
 [release-cert.sha256](../android/release-cert.sha256)。参见
 [Android 应用签名说明](https://developer.android.com/studio/publish/app-signing)。
 
@@ -47,7 +50,7 @@ bash scripts/build-android.sh
 构建入口运行 JVM、Root、热点和隐私回归以及 release Lint。产物检查实际 APK 的：
 
 - 包名、版本名和版本码与所选模式及版本源一致；
-- 签名与维护者证书相符，或 CI 签名明确不同；
+- 维护者包的 V1、V2、V3 均验证通过且签名指纹与发布证书一致，CI 包使用独立签名；
 - 非调试标志、Android API 范围及 arm64/x86_64 两种 ABI；
 - 原生 ELF 段的 16 KiB 对齐，以及 APK ZIP 对齐；
 - 三个 Root 二进制的完整校验清单；

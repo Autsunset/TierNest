@@ -41,7 +41,15 @@ def elf_errors(data):
 
 def inspect(apk, sdk, mode):
     build_tools = sdk / 'build-tools/36.0.0'
-    signed = subprocess.check_output([str(build_tools / 'apksigner'), 'verify', '--print-certs', str(apk)], text=True)
+    verify = [str(build_tools / 'apksigner'), 'verify', '--verbose', '--print-certs']
+    if mode == 'release':
+        # Include the JAR verifier. With the manifest minimum of API 26,
+        # apksigner skips v1 even if the APK contains a valid v1 signature.
+        verify.extend(['--min-sdk-version', '23'])
+    signed = subprocess.check_output([*verify, str(apk)], text=True)
+    schemes = re.findall(r'^Verified using (v[\d.]+) scheme .*: true$', signed, re.M)
+    if mode == 'release' and not {'v1', 'v2', 'v3'}.issubset(schemes):
+        raise ValueError('Release APK must verify with v1, v2 and v3 signatures')
     signers = re.findall(r'Signer #\d+ certificate SHA-256 digest: ([a-fA-F0-9]{64})', signed)
     if len(signers) != 1: raise ValueError('Expected exactly one current APK signing certificate')
     signer = signers[0].lower()
@@ -95,6 +103,7 @@ def inspect(apk, sdk, mode):
     return {'mode': mode, 'application_id': package[1], 'version': package[3], 'version_code': int(package[2]),
             'easytier_version': release_pins['EASYTIER_VERSION'], 'easytier_revision': revision,
             'apk_sha256': hashlib.sha256(apk.read_bytes()).hexdigest(), 'signer_sha256': signer,
+            'signature_schemes': schemes,
             'debuggable': False, 'native_abis': ['arm64-v8a', 'x86_64'], 'page_alignment': 16384}
 
 

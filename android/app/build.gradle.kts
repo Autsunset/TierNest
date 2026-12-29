@@ -26,8 +26,8 @@ android {
         applicationId = if (ciSigning) "com.tiernest.app.ci" else "com.tiernest.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 20
-        versionName = "0.2.0-rc10" + if (ciSigning) "-ci" else ""
+        versionCode = 21
+        versionName = "0.2.0-rc11" + if (ciSigning) "-ci" else ""
         buildConfigField("String", "EASYTIER_VERSION", "\"$easyTierVersion\"")
         manifestPlaceholders["appLabel"] = if (ciSigning) "TierNest CI" else "TierNest"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -46,6 +46,10 @@ android {
             storePassword = privateSigning.getProperty("storePassword")
             keyAlias = privateSigning.getProperty("keyAlias")
             keyPassword = privateSigning.getProperty("keyPassword")
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+            enableV4Signing = false
         }
     }
     buildTypes {

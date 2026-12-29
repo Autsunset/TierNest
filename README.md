@@ -31,13 +31,13 @@ TierNest 是社区项目，与 EasyTier 上游没有官方隶属关系。
 
 | | 独立 App | 通用 Root 模块 |
 | --- | --- | --- |
-| 当前版本 | 0.2.0-rc10（候选版） | 1.1.2-et2.7.2 |
+| 当前源码版本 | 0.2.0-rc11（候选版） | 1.1.2-et2.7.2 |
 | 内置 EasyTier | 2.7.2 正式版 | 2.7.2 正式版 |
 | 系统要求 | Android 8.0+ | arm64 Root 设备 |
 | 支持架构 | VPN：arm64 / x86_64；Root：arm64 | arm64 通用 ZIP |
 | 管理入口 | App 界面（含快捷磁贴、前台通知） | KernelSU WebUI |
 
-rc10 更新组网表单，精简流量采样，修复同网段换址后的路由刷新。概览和「设置 → 关于 TierNest」显示内置 EasyTier 版本。下载和校验文件见 [Releases](https://github.com/Autsunset/TierNest/releases)。
+rc11 起使用 TierNest 专用发布证书。**rc10 及更早版本的用户请先[备份配置并迁移](#独立-app)**。下载和校验文件见 [Releases](https://github.com/Autsunset/TierNest/releases)。
 
 ## 运行模式
 
@@ -79,6 +79,8 @@ rc10 更新组网表单，精简流量采样，修复同网段换址后的路由
 ## 下载与安装
 
 ### 独立 App
+
+从 rc10 或更早的维护者版本迁移到 rc11 时，Android 会因证书变更拒绝覆盖安装。请先在旧版中断开并停止连接，在「设置 → 备份与迁移 → 备份已保存配置」创建备份。确认 `Download/TierNest/backups/` 中的 TOML 可读并另存一份，再卸载旧版、安装新版，导入 TOML 后保存。请另行记录并重新设置家庭网络、运行模式和热点等偏好。后续使用同一新证书的版本可直接升级。
 
 1. 从 [GitHub Releases](https://github.com/Autsunset/TierNest/releases) 下载 APK 并安装；
 2. 在「组网 → 基本」填写名称和密钥，选择 DHCP 或静态 IPv4。在「节点」选择协议并填写主机与端口，或粘贴完整地址，验证并保存后连接。
@@ -132,7 +134,7 @@ TierNest 不会为升级内核而自动重写已有 TOML、网络身份或运行
 - 组网接管与路由保护当前只覆盖 IPv4，默认不接管出口节点路由；确需 EasyTier Exit Node 时可在模块 `settings.conf` 设置 `ALLOW_EXIT_ROUTES=1`，但可能与其他 VPN 冲突。
 - VPN 模式占用系统 VPN 槽位；Root 模式与 Clash 等的实际共存仍受系统路由、透明代理和厂商防火墙限制。
 - 事件检测信任首次验证的网络：Wi-Fi 保持连接但路由器代理故障时不会自动恢复手机核心，需要持续验证时请选择定时检测。
-- App 处于候选发布（rc）阶段，当前为测试签名包；真实设备上的待机功耗、Root / Clash 共存与重启恢复仍需持续实测，参见[验证记录](android/PLAN.zh-CN.md)。
+- App 处于候选发布（rc）阶段，真实设备上的待机功耗、Root / Clash 共存与重启恢复仍需持续实测，参见[验证记录](android/PLAN.zh-CN.md)。
 
 ## 反馈与参与
 
