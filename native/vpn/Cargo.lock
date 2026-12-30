@@ -4871,8 +4871,10 @@ version = "0.2.0"
 dependencies = [
  "easytier",
  "easytier-core",
+ "easytier-proto",
  "jni 0.21.1",
  "once_cell",
+ "serde",
  "serde_json",
  "tokio",
  "uuid",

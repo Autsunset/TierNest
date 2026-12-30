@@ -13,6 +13,9 @@ import java.io.IOException
 import java.io.Writer
 import java.util.UUID
 
+private val rootActions = setOf("start", "stop", "status", "sync", "peers", "backup", "import", "validate",
+    "gateway", "probe", "hotspot")
+
 /** One caller at a time (RootEngine's mutex). A failed/partial exchange requires
  * closing the session; a fully consumed operation error leaves it usable.
  * IO owns the deadline and reply parsing, independent of Main's message queue.
@@ -37,7 +40,7 @@ internal class RootCommandTransport(
     }
 
     suspend fun call(action: String): String {
-        require(action in setOf("start", "stop", "status", "sync", "peers", "backup", "import", "validate", "gateway", "probe", "hotspot"))
+        require(action in rootActions)
         val started = System.nanoTime()
         val realtimeStarted = realtimeMillis()
         fun elapsed() = (System.nanoTime() - started) / 1_000_000

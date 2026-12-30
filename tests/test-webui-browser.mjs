@@ -179,6 +179,22 @@ try {
 
   const errors = await evaluate(`Array.from(document.querySelectorAll('.toast-item.error')).map(e => e.textContent)`);
   assert.deepEqual(errors, []);
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+  await sleep(100);
+  assert.equal(await evaluate(`document.documentElement.dataset.theme`), 'dark');
+  await evaluate(`document.getElementById('theme-select').value = 'light'; document.getElementById('theme-select').dispatchEvent(new Event('change'))`);
+  assert.equal(await evaluate(`localStorage.getItem('tiernest_theme')`), 'light');
+  assert.equal(await evaluate(`document.documentElement.dataset.theme`), 'light');
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
+  await evaluate(`document.getElementById('theme-select').value = 'system'; document.getElementById('theme-select').dispatchEvent(new Event('change'))`);
+  assert.equal(await evaluate(`getComputedStyle(document.querySelector('.state-dot')).animationName`), 'none');
+  assert.equal(await evaluate(`document.querySelector('[data-control-cmd="stop"]').getBoundingClientRect().bottom < innerHeight`), true);
+  assert.equal(await evaluate(`document.querySelector('[data-control-cmd="start"]').disabled`), true);
+  await evaluate(`document.querySelector('[data-control-cmd="stop"]').click()`);
+  assert.equal(await evaluate(`document.activeElement.id`), 'modal-cancel-btn');
+  await evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
+  assert.equal(await evaluate(`document.getElementById('confirm-modal').getAttribute('aria-hidden')`), 'true');
+  assert.equal(await evaluate(`__tiernestCommands.some(c => c.endsWith('control.sh stop'))`), false);
   assert.equal(await evaluate(`document.querySelector('#global-state-pill .state-text').textContent.trim()`), '运行中');
   assert.equal(await evaluate(`document.getElementById('metric-cpu').textContent.trim()`), '1.4%');
   assert.match(await evaluate(`document.getElementById('metric-rss').textContent.trim()`), /MB/);
@@ -231,8 +247,9 @@ try {
   assert.equal(foldedEdges.find(e => e.to === idFor('Example-Gateway')).folded, false);
   await evaluate(`document.querySelector('[data-topology-filter="all"]').click()`);
   // Refresh must not reset the user's scroll position or selected route.
-  await evaluate(`document.getElementById('topology-viewport').scrollTop = 140; document.getElementById('topology-refresh-btn').click()`);
+  await evaluate(`globalThis.__oldNode = document.querySelector('.topology-node.is-selected'); document.getElementById('topology-viewport').scrollTop = 140; document.getElementById('topology-refresh-btn').click()`);
   await sleep(220);
+  assert.equal(await evaluate(`__oldNode === document.querySelector('.topology-node.is-selected')`), true, 'identical topology reuses DOM');
   assert.equal(await evaluate(`document.getElementById('topology-viewport').scrollTop`), 140);
   assert.match(await evaluate(`document.querySelector('.topology-node.is-selected').getAttribute('aria-label')`), /Example-Phone-B/);
   await evaluate(`__topologyEmpty = true; document.getElementById('topology-refresh-btn').click()`);
@@ -242,10 +259,11 @@ try {
   await evaluate(`__topologyEmpty = false; document.getElementById('topology-refresh-btn').click()`);
   await sleep(220);
 
-  for (const width of [360, 768, 412]) {
+  for (const width of [320, 360, 768, 412]) {
     await send('Emulation.setDeviceMetricsOverride', { width, height: 915, deviceScaleFactor: 1, mobile: true });
     await sleep(60);
     assert.equal(await evaluate(`document.documentElement.scrollWidth <= window.innerWidth + 1`), true, `page should fit ${width}px`);
+    assert.equal(await evaluate(`document.querySelector('.brand-title').scrollWidth <= document.querySelector('.brand-title').clientWidth + 1`), true, `brand should fit ${width}px`);
     assert.equal(await evaluate(`document.getElementById('topology-viewport').scrollWidth <= document.getElementById('topology-viewport').clientWidth + 1`), true, `tree should fit ${width}px`);
   }
 
@@ -274,11 +292,36 @@ try {
   let oversized = await evaluate(`Array.from(document.querySelectorAll('#tab-overview svg:not(.topology-svg)')).map(svg => ({w: svg.getBoundingClientRect().width, h: svg.getBoundingClientRect().height, visible: !!svg.offsetParent})).filter(x => x.visible && (x.w > 64 || x.h > 64))`);
   assert.deepEqual(oversized, []);
 
-  await evaluate(`document.getElementById('nav-tab-settings').click()`);
-  await sleep(200);
+  await evaluate(`globalThis.__rootTestHook = c => c.includes('config-read-b64') ? {stdout:__tiernestConfigB64,delay:160} : null;
+    document.getElementById('nav-tab-settings').click()`);
+  assert.equal(await evaluate(`document.getElementById('cfg-hostname').matches(':disabled')`), true);
+  assert.equal(await evaluate(`document.getElementById('toml-raw-editor').matches(':disabled')`), true);
+  await sleep(220);
+  await evaluate(`globalThis.__rootTestHook = null`);
+  assert.equal(await evaluate(`document.getElementById('cfg-hostname').matches(':disabled')`), false);
+  assert.equal(await evaluate(`document.getElementById('toml-raw-editor').matches(':disabled')`), false);
   assert.equal(await evaluate(`document.getElementById('tab-settings').classList.contains('is-active')`), true);
   assert.equal(await evaluate(`document.getElementById('cfg-instance-name').value`), 'default');
+  await evaluate(`__rootTestHook = c => c.includes('config-read-b64') ? {stdout:__tiernestConfigB64,delay:160} : null;
+    document.getElementById('cfg-action-reload').click()`);
+  await sleep(30);
+  await evaluate(`Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});
+    document.dispatchEvent(new Event('visibilitychange'));
+    Object.defineProperty(document,'visibilityState',{configurable:true,value:'visible'});
+    document.dispatchEvent(new Event('visibilitychange'))`);
+  assert.equal(await evaluate(`document.getElementById('cfg-hostname').matches(':disabled')`), false);
+  await evaluate(`document.getElementById('cfg-hostname').value='fixture-after-resume'; __rootTestHook=null`);
+  await sleep(180);
+  assert.equal(await evaluate(`document.getElementById('cfg-hostname').value`), 'fixture-after-resume');
   assert.match(await evaluate(`document.querySelector('label[for="cfg-dev-name"] ~ .form-hint').textContent`), /自动分配 tunX/);
+
+  // Repeated settings entry must share the in-flight route and hotspot reads.
+  const settingsReads = await evaluate(`__tiernestCommands.length`);
+  await evaluate(`for (let i = 0; i < 5; i++) document.getElementById('nav-tab-settings').click()`);
+  await sleep(100);
+  const repeated = await evaluate(`__tiernestCommands.slice(${settingsReads})`);
+  assert.equal(repeated.filter(c => c.endsWith('route-strategy-status')).length, 1);
+  assert.equal(repeated.filter(c => c.endsWith('hotspot-access-status')).length, 1);
 
   // Persistent route strategy switch performs a one-click restart.
   assert.equal(await evaluate(`document.getElementById('route-strategy-legacy-btn').classList.contains('is-active')`), true);
@@ -306,11 +349,12 @@ try {
   // Verify KCP / smoltcp switches and dynamic combo hint
   assert.equal(await evaluate(`document.getElementById('cfg-flag-kcp-proxy').checked`), true);
   assert.equal(await evaluate(`document.getElementById('cfg-flag-smoltcp').checked`), false);
+  assert.equal(await evaluate(`Array.from(document.querySelectorAll('.switch-toggle input')).every(input => Array.from(input.labels).some(label => label.textContent.trim()))`), true);
   assert.equal(await evaluate(`document.getElementById('kcp-smoltcp-combo-hint').classList.contains('is-warning')`), true);
   assert.match(await evaluate(`document.getElementById('kcp-smoltcp-combo-title').textContent`), /高风险警告/);
 
   // Switch KCP off -> safe state
-  await evaluate(`document.getElementById('cfg-flag-kcp-proxy').click()`);
+  await evaluate(`document.querySelector('label.toggle-info[for="cfg-flag-kcp-proxy"]').click()`);
   assert.equal(await evaluate(`document.getElementById('kcp-smoltcp-combo-hint').classList.contains('is-safe')`), true);
   assert.match(await evaluate(`document.getElementById('kcp-smoltcp-combo-title').textContent`), /推荐配置/);
 
@@ -400,11 +444,49 @@ try {
   await evaluate(`globalThis.__rootTestHook = c => c.includes('control.sh overview') ? {errno:1,stderr:'RPC read failed'} : null; document.getElementById('global-refresh-btn').click()`);
   await sleep(60);
   assert.equal(await evaluate(`document.querySelector('#global-state-pill .state-text').textContent`), '读取失败');
+  assert.equal(await evaluate(`document.getElementById('stat-network').textContent`), '—');
+  assert.equal(await evaluate(`document.querySelector('.metrics-grid').offsetHeight`), 0);
   await evaluate(`globalThis.__rootTestHook = c => c.includes('control.sh overview') ? {stdout:'schema=1\\nstatus.state=stopped\\n'} : null; document.getElementById('global-refresh-btn').click()`);
   await sleep(60);
   assert.equal(await evaluate(`document.querySelectorAll('#topology-svg .topology-node').length`), 0);
+  assert.equal(await evaluate(`document.getElementById('topology-section').hidden`), true);
+  assert.equal(await evaluate(`document.getElementById('metric-cpu').offsetHeight`), 0);
+  assert((await evaluate(`document.querySelector('.metrics-grid').offsetHeight`)) > 0);
+  const topologyCalls = await evaluate(`__tiernestCommands.filter(c => c.endsWith('topology-json')).length`);
+  const embedded = 'schema=1\nstatus.state=running\nstatus.pid=4242\nmetrics.cpu_percent=5.0\ntopology_json=[\n' +
+    '{"ipv4":"10.77.0.9/24","hostname":"fixture-local","next_hop_hostname":"Local","path_len":0}\n]\n';
+  await evaluate(`__rootTestHook = c => c.endsWith('overview with-topology') ? {stdout:${JSON.stringify(embedded)}} : null;
+    document.getElementById('global-refresh-btn').click()`);
+  await sleep(100);
+  assert.equal(await evaluate(`document.getElementById('topology-section').hidden`), false);
+  assert.equal(await evaluate(`document.getElementById('stat-ip').textContent`), '10.77.0.9/24');
+  assert.equal(await evaluate(`document.querySelectorAll('#topology-svg .topology-node').length`), 1);
+  assert.equal(await evaluate(`__tiernestCommands.filter(c => c.endsWith('topology-json')).length`), topologyCalls);
+  // The graph and cards share one page. Navigating locally never rereads RPC.
+  await evaluate(`globalThis.__largeGraph = JSON.stringify(Array.from({length:41}, (_, i) => ({
+    hostname: 'fixture-' + String(i).padStart(2, '0'), ipv4:'10.77.0.'+(i+1)+'/24',
+    next_hop_hostname: i ? 'DIRECT' : 'Local', path_len: i ? 1 : 0,
+  })));
+  __rootTestHook = c => c.endsWith('topology-json') ? {stdout:__largeGraph} : null;
+  document.getElementById('topology-refresh-btn').click()`);
+  await sleep(100);
+  assert.equal(await evaluate(`document.getElementById('topology-node-count').textContent`), '41 个节点');
+  assert.equal(await evaluate(`document.getElementById('topology-pager').hidden`), false);
+  assert.equal(await evaluate(`document.getElementById('topology-prev').disabled`), true);
+  await evaluate(`document.getElementById('topology-viewport').scrollTop=128; document.getElementById('topology-next').click()`);
+  assert.equal(await evaluate(`document.getElementById('topology-viewport').scrollTop`), 0);
+  assert.equal(await evaluate(`document.getElementById('topology-page').selectedIndex`), 1);
+  assert((await evaluate(`document.querySelectorAll('.topology-node-card').length`)) < 41);
+  await evaluate(`const pager = document.getElementById('topology-page'); pager.selectedIndex=pager.options.length-1; pager.dispatchEvent(new Event('change'))`);
+  assert.equal(await evaluate(`document.getElementById('topology-next').disabled`), true);
+  await evaluate(`Array.from(document.querySelectorAll('.topology-node-card')).find(c => c.textContent.includes('fixture-40')).click()`);
+  assert.match(await evaluate(`document.getElementById('topology-detail').textContent`), /fixture-00 → fixture-40/);
+  assert.equal(await evaluate(`document.querySelectorAll('.topology-edge.is-path').length`), 1);
+  await evaluate(`document.getElementById('topology-prev').click()`);
+  assert.equal(await evaluate(`__tiernestCommands.filter(c => c.endsWith('topology-json')).length`), topologyCalls + 1);
   await evaluate(`globalThis.__rootTestHook = null; document.getElementById('global-refresh-btn').click()`);
   await sleep(420);
+  assert.equal(await evaluate(`document.getElementById('topology-pager').hidden`), true);
 
   await evaluate(`document.getElementById('nav-tab-settings').click()`);
   await sleep(100);
@@ -454,19 +536,63 @@ try {
   await evaluate(`document.getElementById('cfg-action-reload').click()`);
   await sleep(100);
 
+  const rawSource = '# keep this comment\r\ncredential = "fixture"\r\ndhcp = true\r\n[network_identity]\r\nnetwork_name = "demo"\r\n';
+  await evaluate(`__tiernestConfigB64 = '${Buffer.from(rawSource).toString('base64')}'; document.getElementById('cfg-action-reload').click()`);
+  await sleep(100);
+  await evaluate(`document.getElementById('view-mode-visual-btn').click();
+    document.getElementById('view-mode-toml-btn').click(); document.getElementById('cfg-action-validate').click()`);
+  await sleep(80);
+  const rawCommand = await evaluate(`__tiernestCommands.findLast(c => c.includes('config-validate-b64'))`);
+  assert.equal(Buffer.from(rawCommand.split(' ').at(-1), 'base64').toString('utf8'), rawSource);
+  await evaluate(`document.getElementById('view-mode-visual-btn').click();
+    document.getElementById('cfg-hostname').value='edited'; document.getElementById('cfg-action-validate').click()`);
+  await sleep(80);
+  const patchedCommand = await evaluate(`__tiernestCommands.findLast(c => c.includes('config-validate-b64'))`);
+  const patched = Buffer.from(patchedCommand.split(' ').at(-1), 'base64').toString('utf8');
+  assert.match(patched, /hostname = "edited"/);
+  assert.match(patched, /credential = "fixture"/);
+  assert.doesNotMatch(patched, /network_secret|rpc_portal|flags|listeners|peer/);
+  const validations = await evaluate(`__tiernestCommands.filter(c => c.includes('config-validate-b64')).length`);
+  await evaluate(`document.getElementById('cfg-mtu').value='1379.5'; document.getElementById('cfg-action-validate').click()`);
+  await sleep(80);
+  assert.equal(await evaluate(`__tiernestCommands.filter(c => c.includes('config-validate-b64')).length`), validations);
+  assert.match(await evaluate(`document.getElementById('config-error-detail').textContent`), /MTU/);
+
   await evaluate(`globalThis.__rootTestHook=null; document.getElementById('nav-tab-logs').click()`);
   await sleep(80);
+  assert.equal(await evaluate(`document.documentElement.dataset.tiernestPolling`), 'paused');
   await evaluate(`globalThis.__rootTestHook = c => c.includes('/logs/tiernest.log') ? {delay:220,stdout:'OLD_MODULE_LOG'} : c.includes('/logs/transport.log') ? {delay:10,stdout:'NEW_TRANSPORT_LOG'} : null; document.querySelector('[data-log-target="tiernest"]').click()`);
   await sleep(25);
-  await evaluate(`document.querySelector('[data-log-target="transport"]').click()`);
+  assert.equal(await evaluate(`document.querySelector('[data-log-target="transport"]').click(); document.getElementById('log-copy-btn').disabled`), true);
   await sleep(300);
   assert.match(await evaluate(`document.getElementById('log-active-path').textContent`), /transport.log/);
   assert.equal(await evaluate(`document.getElementById('log-output-container').textContent`), 'NEW_TRANSPORT_LOG');
+  assert.equal(await evaluate(`document.getElementById('log-copy-btn').disabled`), false);
+  await evaluate(`const logInput = document.getElementById('log-search-input');
+    logInput.value='zhong'; logInput.dispatchEvent(new InputEvent('input',{isComposing:true}))`);
+  assert.equal(await evaluate(`document.getElementById('log-output-container').textContent`), 'NEW_TRANSPORT_LOG');
+  await evaluate(`logInput.value='中'; logInput.dispatchEvent(new Event('compositionend'))`);
+  assert.equal(await evaluate(`document.getElementById('log-output-container').textContent`), '无匹配日志内容');
+  await evaluate(`document.getElementById('log-clear-search-btn').click();
+    __rootTestHook = c => c.includes('tail -n') ? {errno:1,stderr:'No log <em>file</em>'} : null;
+    document.getElementById('log-refresh-btn').click()`);
+  await sleep(80);
+  assert.match(await evaluate(`document.getElementById('log-output-container').textContent`), /No log <em>file/);
+  assert.equal(await evaluate(`document.getElementById('log-copy-btn').disabled`), true);
   const dangerousLog = 'INFO 10.0.0.1/24 <script>test</script> & [error] a+b';
   await evaluate(`globalThis.__rootTestHook = c => c.includes('tail -n') ? {stdout:${JSON.stringify(dangerousLog)}} : null; document.getElementById('log-refresh-btn').click()`);
   await sleep(70);
   await evaluate(`document.getElementById('log-search-input').value='INFO'; document.getElementById('log-search-input').dispatchEvent(new Event('input'))`);
   assert.equal(await evaluate(`document.getElementById('log-output-container').textContent`), dangerousLog);
+  await evaluate(`Object.defineProperty(navigator, 'clipboard', { configurable:true, value: {writeText: async text => { globalThis.__copiedLog = text }} });
+    globalThis.__rootTestHook = c => c.includes('tail -n') ? {stdout:'unmatched\\nINFO selected\\nother'} : null;
+    document.getElementById('log-refresh-btn').click()`);
+  await sleep(80);
+  await evaluate(`document.getElementById('log-copy-btn').click()`);
+  assert.equal(await evaluate(`__copiedLog`), 'INFO selected');
+  await evaluate(`globalThis.__rootTestHook = c => c.includes('tail -n') ? {stdout:${JSON.stringify(dangerousLog)}} : null;
+    document.getElementById('log-refresh-btn').click()`);
+  await sleep(80);
   assert.equal(await evaluate(`document.querySelector('#log-output-container .log-token-info.log-token-highlight')?.textContent`), 'INFO');
   assert.equal(await evaluate(`document.querySelectorAll('#log-output-container script').length`), 0);
   await evaluate(`document.getElementById('log-search-input').value='a+b'; document.getElementById('log-search-input').dispatchEvent(new Event('input'))`);

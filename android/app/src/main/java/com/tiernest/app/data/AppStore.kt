@@ -32,14 +32,18 @@ data class Preferences(
 class AppStore(context: Context) {
     private val prefs = context.getSharedPreferences("tiernest", Context.MODE_PRIVATE)
     private val config = AtomicFile(File(context.filesDir, "config.toml"))
+    private fun hasConfig() = config.baseFile.exists() || File(config.baseFile.path + ".bak").exists()
     private val requestedState = MutableStateFlow(prefs.getBoolean("requested", false))
     val requested = requestedState.asStateFlow()
-    // Every writer of this store invalidates the cache under the same monitor,
-    // so hot readers (service reconcile, sampling, the tile) avoid re-parsing
-    // the home-network JSON and copying the preference map on each call.
+    // Publish only committed values. A failed SharedPreferences commit may
+    // still change its in-memory values, so leave the cache empty on failure.
     @Volatile private var cached: Preferences? = null
 
-    @Synchronized fun readConfig(): String = if (config.baseFile.exists()) config.openRead().bufferedReader().use { it.readText() } else ConfigCodec.template
+    @Synchronized fun readConfig(): String {
+        // A legacy AtomicFile backup can be the only surviving copy.
+        if (!hasConfig()) return ConfigCodec.template
+        return config.openRead().bufferedReader().use { it.readText() }
+    }
 
     @Synchronized fun writeConfig(text: String) {
         try {
@@ -61,14 +65,17 @@ class AppStore(context: Context) {
                 catch (error: Throwable) { config.failWrite(output); throw error }
             }
         }
-        finally { cached = null } // A failed preferences commit can still change its in-memory values.
+        catch (error: Throwable) {
+            cached = null
+            throw error
+        }
     }
 
     fun load(): Preferences = cached ?: synchronized(this) { cached ?: read().also { cached = it } }
 
     private fun read(): Preferences {
         fun <T : Enum<T>> enum(key: String, default: T, values: Array<T>) = values.firstOrNull { it.name == prefs.getString(key, "") } ?: default
-        val existingInstallation = prefs.all.isNotEmpty() || config.baseFile.exists()
+        val existingInstallation = prefs.all.isNotEmpty() || hasConfig()
         val homes = runCatching {
             val array = JSONArray(prefs.getString("homes", "[]"))
             (0 until array.length()).map {
@@ -89,22 +96,35 @@ class AppStore(context: Context) {
     }
 
     @Synchronized fun update(change: (Preferences) -> Preferences): Preferences {
-        val value = change(load())
-        cached = null // In-memory preferences change even when the disk commit fails.
-        val homes = JSONArray().apply { value.homes.forEach { h -> put(JSONObject().apply {
-            put("iface", h.iface); put("gateway", h.gateway); put("mac", h.mac); put("target", h.target); put("port", h.port)
-            put("wifiVerified", h.wifiVerified)
-        }) } }
-        check(prefs.edit().putString("theme", value.theme.name).putString("colors", value.colors.name)
+        val previous = load()
+        val value = change(previous)
+        val editor = prefs.edit()
+        if (value.homes != previous.homes) {
+            val homes = JSONArray()
+            value.homes.forEach { home ->
+                homes.put(JSONObject().apply {
+                    put("iface", home.iface)
+                    put("gateway", home.gateway)
+                    put("mac", home.mac)
+                    put("target", home.target)
+                    put("port", home.port)
+                    put("wifiVerified", home.wifiVerified)
+                })
+            }
+            editor.putString("homes", homes.toString())
+        }
+        cached = null
+        check(editor.putString("theme", value.theme.name).putString("colors", value.colors.name)
             .putBoolean("dynamic", value.dynamicColor).putBoolean("requested", value.requested).putBoolean("boot", value.boot)
             .putBoolean("screen", value.screenSuspend).putBoolean("automatic", value.automatic)
-            .putString("detection", value.detection.name).putInt("interval", value.interval).putString("homes", homes.toString())
+            .putString("detection", value.detection.name).putInt("interval", value.interval)
             .putString("migrationReview", value.migrationReview).putString("accent", value.accent)
             .putBoolean("reduceMotion", value.reduceMotion).putString("connectionMode", value.connectionMode.name)
             .putString("lastConnectionError", value.lastConnectionError)
             .putLong("sessionStartedAt", value.sessionStartedAt).putInt("sessionProcessId", value.sessionProcessId)
             .putBoolean("hotspotAccess", value.hotspotAccess)
             .commit()) { "偏好保存失败" }
+        cached = value
         requestedState.value = value.requested
         return value
     }

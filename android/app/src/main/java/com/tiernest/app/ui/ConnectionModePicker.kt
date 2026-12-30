@@ -2,6 +2,7 @@ package com.tiernest.app.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Shield
@@ -26,19 +27,18 @@ import com.tiernest.app.data.ConnectionMode
             if (prefs.requested) pending = mode else model.chooseConnectionMode(mode)
         }
     }
-    val liquid = LocalAppearance.current.liquid
     val fontScale = LocalDensity.current.fontScale
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        if (liquid && (fontScale >= 1.3f || maxWidth < 300.dp)) {
+    BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup()) {
+        if (fontScale >= 1.3f || maxWidth < 300.dp) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 ConnectionMode.entries.forEach { mode ->
                     ModeOption(mode, prefs.connectionMode == mode, !busy, { select(mode) }, Modifier.fillMaxWidth())
                 }
             }
         } else {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 ConnectionMode.entries.forEach { mode ->
-                    ModeOption(mode, prefs.connectionMode == mode, !busy, { select(mode) }, Modifier.weight(1f))
+                    ModeOption(mode, prefs.connectionMode == mode, !busy, { select(mode) }, Modifier.weight(1f).fillMaxHeight())
                 }
             }
         }
@@ -51,17 +51,19 @@ import com.tiernest.app.data.ConnectionMode
 
 @Composable
 private fun ModeOption(mode: ConnectionMode, selected: Boolean, enabled: Boolean, onClick: () -> Unit, modifier: Modifier) {
-    Surface(onClick = onClick, modifier = modifier, enabled = enabled,
+    val colors = MaterialTheme.colorScheme
+    Surface(selected = selected, onClick = onClick, modifier = modifier, enabled = enabled,
         shape = RoundedCornerShape(20.dp),
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))) {
-        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        color = if (selected) colors.primaryContainer else colors.surfaceContainerLow,
+        contentColor = if (selected) colors.onPrimaryContainer else colors.onSurface,
+        border = BorderStroke(1.dp, if (selected) colors.primary.copy(alpha = 0.65f) else colors.outlineVariant.copy(alpha = 0.4f))) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(if (mode == ConnectionMode.ROOT) Icons.Rounded.Shield else Icons.Rounded.VpnKey, null,
-                tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                tint = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant, modifier = Modifier.size(21.dp))
             Column {
                 Text(mode.label, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, style = MaterialTheme.typography.titleSmall)
-                Text(if (mode == ConnectionMode.ROOT) "可与其他 VPN 共存" else "无需 Root 权限",
-                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(if (mode == ConnectionMode.ROOT) "可与 VPN 共存" else "无需 Root 权限",
+                    style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
             }
         }
     }

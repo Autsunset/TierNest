@@ -3,7 +3,6 @@ package com.tiernest.app.ui
 import android.graphics.RuntimeShader
 import android.os.Build
 import androidx.annotation.RequiresApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -54,7 +53,7 @@ fun LiquidBackground(modifier: Modifier = Modifier, content: @Composable () -> U
     val trackBounds = if (paint == null) Modifier else Modifier.onGloballyPositioned {
         backdrop.bounds = Rect(it.positionInRoot(), Size(it.size.width.toFloat(), it.size.height.toFloat()))
     }
-    Box(modifier.background(colors.background).then(trackBounds).drawWithCache {
+    Box(modifier.then(trackBounds).drawWithCache {
         if (paint != null) {
             paint.configure(size, 0f, 0f, dark, colors.background, colors.primary, colors.secondary)
             paint.position(size, Offset.Zero)
@@ -66,12 +65,14 @@ fun LiquidBackground(modifier: Modifier = Modifier, content: @Composable () -> U
         val pool = Brush.radialGradient(
             listOf(colors.secondary.copy(alpha = 0.15f), Color.Transparent),
             center = Offset(0f, size.height * 0.8f), radius = size.width * 1.1f)
+        val outline = Stroke(28.dp.toPx())
         onDrawBehind {
+            drawRect(colors.background)
             drawRect(wash)
             drawRect(pool)
             drawOval(colors.primary.copy(alpha = 0.07f),
                 topLeft = Offset(size.width * 0.25f, -size.width * 0.45f),
-                size = Size(size.width * 1.3f, size.width * 1.9f), style = Stroke(28.dp.toPx()))
+                size = Size(size.width * 1.3f, size.width * 1.9f), style = outline)
         }
     }) {
         CompositionLocalProvider(LocalLiquidBackdrop provides backdrop, content = content)
@@ -88,7 +89,9 @@ fun LiquidSurface(
     val dark = LocalAppearance.current.dark
     val colors = MaterialTheme.colorScheme
     val backdrop = LocalLiquidBackdrop.current
-    val paint = rememberLiquidPaint()
+    // Only the hero and floating dock refract the backdrop. List cards share
+    // a stationary frosted surface, with no per-card shader or scroll observer.
+    val paint = if (prominent && backdrop != null) rememberLiquidPaint() else null
     var origin by remember { mutableStateOf(Offset.Zero) }
     val trackOrigin = if (paint == null || backdrop == null) Modifier
         else Modifier.onGloballyPositioned { origin = it.positionInRoot() }
@@ -100,19 +103,20 @@ fun LiquidSurface(
             Color.White.copy(alpha = if (dark) 0.26f else 0.8f)))
     }
     Box(modifier
-        .shadow(if (prominent) 12.dp else 5.dp, shape, clip = false,
-            ambientColor = colors.secondary.copy(alpha = 0.12f), spotColor = Color.Black.copy(alpha = 0.10f))
+        .then(if (prominent) Modifier.shadow(if (paint == null) 3.dp else 10.dp, shape, clip = false,
+            ambientColor = colors.secondary.copy(alpha = 0.12f), spotColor = Color.Black.copy(alpha = 0.10f)) else Modifier)
         .clip(shape)
         .then(trackOrigin)
         .drawWithCache {
             val fallback = Brush.linearGradient(if (dark)
-                listOf(Color(0xFF2D454F).copy(alpha = 0.96f), colors.surface.copy(alpha = 0.96f))
-            else listOf(Color.White.copy(alpha = 0.94f), colors.surface.copy(alpha = 0.88f)))
-            paint?.configure(size, shape.topStart.toPx(size, this), if (prominent) 0.54f else 0.76f,
-                dark, colors.background, colors.primary, colors.secondary)
+                listOf(colors.surfaceContainerLow.copy(alpha = 0.94f), colors.surface.copy(alpha = 0.86f))
+            else listOf(Color.White.copy(alpha = 0.94f), colors.surface.copy(alpha = 0.80f)))
+            if (paint == null || backdrop == null) return@drawWithCache onDrawBehind { drawRect(fallback) }
+            paint.configure(size, shape.topStart.toPx(size, this), 0.54f, dark,
+                colors.background, colors.primary, colors.secondary)
             onDrawBehind {
-                val bounds = backdrop?.bounds
-                if (paint != null && bounds != null && !bounds.isEmpty) {
+                val bounds = backdrop.bounds
+                if (!bounds.isEmpty) {
                     paint.position(bounds.size, origin - bounds.topLeft)
                     drawRect(paint.brush)
                 } else drawRect(fallback)

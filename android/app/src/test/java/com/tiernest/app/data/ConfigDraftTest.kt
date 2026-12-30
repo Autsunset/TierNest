@@ -29,6 +29,16 @@ class ConfigDraftTest {
         }
     }
 
+    @Test fun firstInstallFormMatchesTheTemplateAndOnlyExactTemplateUsesDefaults() {
+        val template = ConfigCodec.template
+        val draft = ConfigDraft.load(template)
+        assertEquals(ConfigCodec.form(template), draft.form)
+        assertEquals(template, draft.payload())
+        assertFalse(draft.dirty)
+        val custom = template.replace("mtu = 1380", "mtu = 1280")
+        assertEquals("1280", ConfigDraft.load(custom).form.mtu)
+    }
+
     @Test fun editsSurviveSourceSwitchAndPreserveUnrelatedFields() {
         val draft = ConfigDraft.load(original).edit { it.copy(listeners = it.listeners + "tcp://0.0.0.0:11010",
             features = it.features + ("enable_kcp_proxy" to true)) }.select(ConfigTab.SOURCE).select(ConfigTab.IDENTITY)
@@ -62,7 +72,9 @@ class ConfigDraftTest {
     @Test fun lateSavePreservesNewerTyping() {
         val submitted = ConfigDraft.load(original).edit { it.copy(hostname = "submitted") }
         val later = submitted.edit { it.copy(hostname = "newer-input") }
-        val result = later.acknowledge(submitted.payload(), submitted.revision)
+        val snapshot = ConfigCodec.snapshot(submitted.payload())
+        val result = later.acknowledge(snapshot, submitted.revision)
+        assertSame(snapshot, result.saved)
         assertEquals("newer-input", result.form.hostname)
         assertTrue(result.dirty)
         assertEquals("newer-input", ConfigCodec.form(result.payload()).hostname)
@@ -70,10 +82,57 @@ class ConfigDraftTest {
 
     @Test fun successfulSaveClearsDirtyButKeepsSelectedTab() {
         val draft = ConfigDraft.load(original).edit { it.copy(mtu = "1380") }.select(ConfigTab.FEATURES)
-        val result = draft.acknowledge(draft.payload(), draft.revision)
+        val snapshot = ConfigCodec.snapshot(draft.payload())
+        val result = draft.acknowledge(snapshot, draft.revision)
+        assertSame(snapshot.form, result.form)
         assertFalse(result.dirty)
         assertEquals(ConfigTab.FEATURES, result.tab)
         assertEquals("1380", result.form.mtu)
+    }
+
+    @Test fun importedDraftDoesNotReplaceTheConnectionSourceUntilSaved() {
+        val current = ConfigDraft.load(ConfigCodec.template)
+        val imported = ConfigCodec.snapshot(original)
+        val draft = current.withImport(imported)
+        assertSame(imported.form, draft.form)
+        assertTrue(draft.dirty)
+        assertEquals(original, draft.payload())
+        assertEquals(FormProblem.NAME.message, draft.saved.problem(ConnectionMode.VPN))
+        val saved = draft.acknowledge(imported, draft.revision)
+        assertNull(saved.saved.problem(ConnectionMode.VPN))
+        assertFalse(saved.dirty)
+        assertEquals(original, saved.saved.text)
+    }
+
+    @Test fun unsupportedLegacyRowsKeepTheirRawSourceForManualRepair() {
+        val text = "peer = ['legacy-row']\n" + ConfigCodec.template
+        val snapshot = ConfigCodec.snapshot(text)
+        val draft = ConfigDraft.from(snapshot)
+        assertEquals(ConfigTab.SOURCE, draft.tab)
+        assertEquals(text, draft.payload())
+        assertNotNull(snapshot.problem(ConnectionMode.VPN))
+        assertFalse(draft.dirty)
+    }
+
+    @Test fun acceptingAnUnchangedEndpointRetainsCommentsAndLineEndings() {
+        val uri = "tcp://relay.example.com:11010"
+        val draft = ConfigDraft.load(original).editEntry("peer", uri, uri, 0)
+        assertFalse(draft.dirty)
+        assertEquals(original, draft.payload())
+    }
+
+    @Test fun connectionPreflightMatchesRuntimeValidationForBothModesAndRawErrors() {
+        val sources = listOf(original, ConfigCodec.template, "broken = [",
+            original.replace("1420", "9001"), "ipv6 = '2001:db8::1'\n$original",
+            "hostname = 12\n$original", "exit_nodes = ['example']\n$original",
+            original + "no_tun = true\n", original + "enable_exit_node = true\n")
+        for (text in sources) {
+            val saved = ConfigDraft.load(text).saved
+            for (mode in ConnectionMode.entries) {
+                val error = runCatching { ConfigCodec.effective(text, mode) }.exceptionOrNull()
+                assertEquals(error?.message, saved.problem(mode))
+            }
+        }
     }
 
     @Test fun editingAnAddressPreservesItsExtraOptionsAndOtherPendingEdits() {

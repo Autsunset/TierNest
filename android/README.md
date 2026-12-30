@@ -1,6 +1,6 @@
 # TierNest Android App
 
-**0.2.0-rc11 候选版** · Android 8.0+ · Kotlin / Jetpack Compose · EasyTier 2.7.2
+**0.2.0-rc12 候选版** · Android 8.0+ · Kotlin / Jetpack Compose · EasyTier 2.7.2
 
 独立组网 App，可在首页选择 **VPN 模式**或 **Root 模式**。不需要先刷入模块。
 新安装默认 VPN。rc11 起统一使用 TierNest 专用签名。旧签名用户请先按[迁移步骤](../README.md#独立-app)备份并核对 TOML，再卸载重装。应用偏好需重新设置。
@@ -54,7 +54,7 @@ Root 模式可选择让 Wi-Fi 热点设备单向访问组网。
 ## 安装使用
 
 从 [GitHub Releases](https://github.com/Autsunset/TierNest/releases) 下载 APK。
-在「组网 → 基本」填入名称、密钥和本机信息，选择 DHCP 或静态 IPv4。
+首次打开可在概览选择「配置网络」或「导入 TOML 文件」。在「组网 → 基本」填入名称、密钥和本机信息，选择 DHCP 或静态 IPv4。
 在「节点」选择协议后填写主机和端口，也可粘贴完整 URI。实例名称与 MTU 位于「参数」。
 点「验证」检查配置，字段有误时会跳回对应页。连接期间可选「仅保存」或「保存并应用」。
 VPN 模式首次弹出 Android 授权；Root 模式由 Root 管理器授权 **App**。
@@ -75,7 +75,7 @@ Android 8/9 在创建 Download 备份或保存需要备份的修改时，会按�
 
 ## 外观与旧版切换
 
-进入「设置 → 外观与动效 → 界面风格」，点按预览即可切换液态玻璃、星际、
+点按概览右上角的调色盘，或进入「设置 → 外观与动效 → 界面风格」，点按预览即可切换液态玻璃、星际、
 Material 3 或澎湃。旧主题没有删除；已有主题按原名称保存和恢复，旧安装缺少或
 无法识别主题偏好时仍使用星际，只有全新安装默认液态玻璃。
 
@@ -86,8 +86,8 @@ Material 3 保留 Android 12+ 壁纸动态取色；切换主题不会重置这�
 液态玻璃以 [Liquid-Glass-Android](https://github.com/QWEA0/Liquid-Glass-Android)
 的材质语言为视觉参考，由 Compose 独立绘制，并非对上游 View 库的嵌入或完整移植：
 
-- Android 13+（API 33+）使用 AGSL 圆角透镜和固定高光，仅重采样程序绘制的静态背景图案；
-  不抓取全屏、页面文字、配置或其他前景内容。
+- Android 13+（API 33+）在首页状态卡和悬浮导航使用 AGSL 圆角透镜和固定高光，仅重采样程序绘制的静态背景图案。
+  滚动列表中的普通卡片使用静态磨砂渐变，省去逐卡跟踪位置和计算折射的开销。
 - Android 8.0–12L（API 26–32），以及着色器初始化失败时，使用磨砂渐变外观，
   不降低最低系统版本，也不影响页面功能。
 - 不新增原生库依赖、传感器、装饰动画循环、截图轮询或后台定时任务。滚动和操作时
@@ -212,8 +212,8 @@ sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
 ```
 
 脚本运行 Root 回归、JVM 测试、Lint、双架构 VPN 源码编译和 R8 优化构建。
-CI 模式输出 `dist/TierNest-CI-v0.2.0-rc11-ci.apk`，维护者发布模式输出
-`dist/TierNest-App-v0.2.0-rc11.apk`。上游下载、Cargo 依赖、工具版本和
+CI 模式输出 `dist/TierNest-CI-v0.2.0-rc12-ci.apk`，维护者发布模式输出
+`dist/TierNest-App-v0.2.0-rc12.apk`。上游下载、Cargo 依赖、工具版本和
 Gradle 分发包校验值已固定。VPN 编译与修改说明见 [native/vpn](../native/vpn/README.md)。
 
 候选包采用 Release 优化且不可调试。维护者包统一使用专用发布密钥，可在本地或
@@ -227,6 +227,8 @@ Gradle 分发包校验值已固定。VPN 编译与修改说明见 [native/vpn](.
 指定备份位置。导出的报告含 APK 校验值，用于匹配准确的映射；清理构建缓存不会删除它们。
 
 ## 验证范围
+
+rc12 的首页内存、VPN 前后台占用、配置备份和主题复测见[优化与测试记录](../TierNest-故障与踩坑记录.md)。
 
 rc10 已通过本地 JVM、原生库、Root 与热点脚本、APK 核验逻辑和 14 个模块升级迁移场景。
 500 条合成路由下的 VPN 概览采样数据见[验证记录](../docs/APP_RELEASE_PLAN.md)。

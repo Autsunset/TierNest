@@ -9,7 +9,6 @@ import androidx.core.content.ContextCompat
 import com.tiernest.app.*
 import com.tiernest.app.data.*
 import com.tiernest.app.engine.EngineStatus
-import com.tiernest.app.engine.VpnEngine
 import com.tiernest.app.engine.RootCommandTimeoutException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -38,12 +37,11 @@ class ConnectionService : VpnService() {
         set(value) { coreRunning.value = value }
     private val screenInteractive = MutableStateFlow(false)
     private var maintenance: Job? = null
-    private var lastSample: Pair<Long, EngineStatus>? = null
+    private val traffic = UiTraffic()
     private var currentStartId = 0
     private var lastNotification = ""
     private val owner = java.util.UUID.randomUUID().toString()
     private var pendingReconnect = false
-    private lateinit var vpnEngine: VpnEngine
     private var runningMode: ConnectionMode? = null
     private var coreStartedAt = 0L
     private var stopReason = ""
@@ -51,6 +49,7 @@ class ConnectionService : VpnService() {
     private val recovery = RootRecoveryPolicy()
     private val maintenancePolicy = RootMaintenancePolicy()
     private val topologyPolicy = TopologyRefreshPolicy()
+    private val networkPolicy = TopologyRefreshPolicy()
     private data class TopologySample(val cidr: String, val peers: List<Peer>, val plan: RoutePlan,
                                       val network: NetworkObservation)
     private var topologySample: TopologySample? = null
@@ -58,7 +57,7 @@ class ConnectionService : VpnService() {
     // Delivered on the connectivity thread. Signal-strength and metering
     // updates arrive constantly; only changes the reconcile logic can observe
     // (transport, VPN/internet/validated bits, link properties) wake it.
-    private val capabilityKeys = java.util.concurrent.ConcurrentHashMap<Network, String>()
+    private val capabilityKeys = java.util.concurrent.ConcurrentHashMap<Network, Int>()
     private val linkPropertyKeys = java.util.concurrent.ConcurrentHashMap<Network, String>()
     private var requestRevision = 0L
     private var operationDesired: DesiredConnection? = null
@@ -71,12 +70,9 @@ class ConnectionService : VpnService() {
             if (linkPropertyKeys.put(network, key) != key) signalEvent()
         }
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-            val key = buildString {
-                for (transport in intArrayOf(NetworkCapabilities.TRANSPORT_WIFI, NetworkCapabilities.TRANSPORT_CELLULAR,
-                    NetworkCapabilities.TRANSPORT_ETHERNET, NetworkCapabilities.TRANSPORT_VPN)) append(if (caps.hasTransport(transport)) '1' else '0')
-                for (capability in intArrayOf(NetworkCapabilities.NET_CAPABILITY_NOT_VPN, NetworkCapabilities.NET_CAPABILITY_INTERNET,
-                    NetworkCapabilities.NET_CAPABILITY_VALIDATED)) append(if (caps.hasCapability(capability)) '1' else '0')
-            }
+            var key = 0
+            for (transport in TRANSPORTS) key = key * 2 + if (caps.hasTransport(transport)) 1 else 0
+            for (capability in CAPABILITIES) key = key * 2 + if (caps.hasCapability(capability)) 1 else 0
             if (capabilityKeys.put(network, key) != key) signalEvent()
         }
     }
@@ -103,7 +99,6 @@ class ConnectionService : VpnService() {
         super.onCreate()
         app = application as TierNestApp
         screenInteractive.value = getSystemService(PowerManager::class.java).isInteractive
-        vpnEngine = app.vpnEngine
         activeService = this
         pendingStart = null
         app.diagnostics.event(LogEvent.SERVICE_CREATE)
@@ -150,19 +145,30 @@ class ConnectionService : VpnService() {
             uiSamplingRequests(app.uiVisible, app.uiDataVisible, app.uiPeersVisible,
                 screenInteractive, coreRunning).collectLatest { request ->
                 if (!request.active) {
-                    lastSample = null // The next visible tick starts a fresh rate baseline.
+                    traffic.reset()
+                    app.dashboard.update { if (it.samples.isEmpty()) it else it.copy(samples = emptyList()) }
                     return@collectLatest
                 }
+                var enteringPeers = request.refreshPeers
                 while (isActive) {
-                    if (coreActive && !app.dashboard.value.busy) runCatching { operations.withLock {
-                        // Finish the bounded in-flight pipe exchange before pausing
-                        // sampling; cancellation must not leave a partial RPC reply.
-                        if (coreActive && app.store.load().requested) withContext(NonCancellable) {
-                            attempt { sample(refreshPeers = request.refreshPeers) }
+                    try {
+                        operations.withLock {
+                            // A pending network event already schedules a full sample.
+                            val due = enteringPeers || traffic.remaining(SystemClock.elapsedRealtime()) == 0L
+                            if (due && !externalWakePending.get() && coreActive &&
+                                !app.dashboard.value.busy && app.store.load().requested) {
+                                // Consume the complete reply even if the page is dismissed.
+                                withContext(NonCancellable) { attempt { sample(refreshPeers = request.refreshPeers) } }
+                            }
                         }
-                    } }
-                        .onFailure { if (it !is CancellationException) signalEvent() }
-                    delay(3000)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        signalEvent()
+                    }
+                    enteringPeers = false
+                    val remaining = traffic.remaining(SystemClock.elapsedRealtime())
+                    delay(if (remaining > 0) remaining else UiTraffic.INTERVAL_MS)
                 }
             }
         }
@@ -201,7 +207,7 @@ class ConnectionService : VpnService() {
     private suspend fun handleFailure(error: Exception, revision: Long) {
         val failedMode = runningMode
         coreActive = false
-        lastSample = null
+        traffic.reset()
         maintenance?.cancel()
         app.diagnostics.event(LogEvent.CONNECTION_FAILED, error, mode = failedMode?.name)
         val cleanupError = runCatching { stopBackend() }.exceptionOrNull()
@@ -246,10 +252,14 @@ class ConnectionService : VpnService() {
         maintenance?.cancel()
         val prefs = app.store.load()
         val automatic = ModePolicy.automatic(prefs.connectionMode, prefs.automatic)
+        val power = getSystemService(PowerManager::class.java)
+        var interactive = power.isInteractive
+        val checkHome = prefs.requested && automatic && eventHealthy && prefs.homes.isNotEmpty() &&
+            (interactive || !prefs.screenSuspend || !screenRegistered)
         var home = false
         var warning = if (!eventHealthy) "系统事件监听失败，保持核心运行；未修改检测模式" else ""
-        if (prefs.requested && automatic && eventHealthy) {
-            try { home = detector.check(prefs) }
+        if (checkHome) {
+            try { home = withContext(Dispatchers.IO) { detector.check(prefs) } }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
                 if (error is RootCommandTimeoutException && coreActive && runningMode == ConnectionMode.ROOT) throw error
@@ -257,11 +267,13 @@ class ConnectionService : VpnService() {
                 // A transport/protocol failure may have closed the Root session.
                 // Recreate it below instead of assuming the old core survived.
                 if (coreActive && runningMode == ConnectionMode.ROOT && !app.engine.status().alive) {
-                    coreActive = false; lastSample = null
+                    coreActive = false
+                    traffic.reset()
                 }
             }
+            // A gateway check can outlive a screen transition.
+            interactive = power.isInteractive
         } else detector.reset()
-        val interactive = getSystemService(PowerManager::class.java).isInteractive
         screenInteractive.value = interactive
         val desired = ConnectionPolicy.decide(app.store.load().requested, prefs.screenSuspend && screenRegistered,
             interactive, automatic, home, eventHealthy)
@@ -277,7 +289,7 @@ class ConnectionService : VpnService() {
         }
         if (desired == DesiredConnection.STOPPED) {
             app.dashboard.update { it.copy(phase = "正在断开", busy = true) }
-            stopBackend(); coreActive = false; lastSample = null
+            stopBackend()
             if (app.store.load().requested) { signalEvent(); return }
             app.dashboard.value = Dashboard(error = stopReason)
             finishService()
@@ -285,24 +297,23 @@ class ConnectionService : VpnService() {
         }
         check(prefs.migrationReview.isEmpty()) { "导入的模块配置需要先在设置中确认兼容性" }
         if (desired != DesiredConnection.CONNECTED) {
-            stopBackend(); coreActive = false; lastSample = null
+            stopBackend()
             val phase = if (desired == DesiredConnection.HOME_STANDBY) "家庭网络待机" else "锁屏暂停"
-            app.dashboard.update { it.copy(phase = phase, active = false, busy = false, error = warning,
-                cidr = "", table = "", priority = "", routeCount = 0,
-                detail = if (desired == DesiredConnection.HOME_STANDBY) "通过已验证的 Wi-Fi 访问组网" else "亮屏后尝试重新连接，现有传输已中断",
-                peers = emptyList(), rxRate = 0f, txRate = 0f) }
+            app.dashboard.value = Dashboard(phase = phase, error = warning, connectionMode = prefs.connectionMode,
+                detail = if (desired == DesiredConnection.HOME_STANDBY) "通过已验证的 Wi-Fi 访问组网" else "亮屏后尝试重新连接，现有传输已中断")
             notifyState(phase)
         } else {
-            val physical = withContext(Dispatchers.IO) { detector.physicalSignature() }
-            if (coreActive && (signature != physical || pendingReconnect || runningMode != prefs.connectionMode)) {
+            val observed = withContext(Dispatchers.IO) { detector.observe(includeSignature = true) }
+            if (coreActive && (signature != observed.signature || pendingReconnect || runningMode != prefs.connectionMode)) {
                 app.diagnostics.event(LogEvent.NETWORK_CHANGED, mode = runningMode?.name)
-                stopBackend(); coreActive = false; lastSample = null
+                stopBackend()
             }
             pendingReconnect = false
-            signature = physical
+            signature = observed.signature
             var readyStatus: EngineStatus? = null
             if (!coreActive) {
-                app.dashboard.update { it.copy(phase = "正在连接", detail = "启动核心并等待虚拟地址", busy = true, error = "") }
+                app.dashboard.value = Dashboard(phase = "正在连接", detail = "启动核心并等待虚拟地址",
+                    busy = true, connectionMode = prefs.connectionMode)
                 notifyState("正在连接")
                 val configuration = withContext(Dispatchers.IO) { app.store.readConfig() }
                 val latest = app.store.load()
@@ -316,7 +327,7 @@ class ConnectionService : VpnService() {
                 runningMode = prefs.connectionMode
                 recovery.starting(prefs.connectionMode)
                 app.diagnostics.event(LogEvent.CORE_START, mode = runningMode?.name)
-                if (runningMode == ConnectionMode.VPN) vpnEngine.start(configuration, owner)
+                if (runningMode == ConnectionMode.VPN) app.vpnEngine.start(configuration, owner)
                 else app.engine.start(configuration, owner)
                 coreStartedAt = SystemClock.elapsedRealtime()
                 for (attempt in 0 until 60) {
@@ -336,7 +347,9 @@ class ConnectionService : VpnService() {
                 coreActive = true
                 app.diagnostics.event(LogEvent.CORE_READY, mode = runningMode?.name)
             }
-            sample(syncRoutes = true, readyStatus = readyStatus)
+            // Starting a core may take seconds. Re-read networks after startup.
+            sample(syncRoutes = true, readyStatus = readyStatus, observed = observed.takeIf { readyStatus == null })
+            if (!app.store.load().requested) { signalEvent(); return }
             app.dashboard.update { it.copy(phase = "核心运行", detail = if (runningMode == ConnectionMode.VPN)
                 "系统 VPN 组网 · 无需 Root" else "Root 组网 · 可与系统 VPN 共存", busy = false, error = warning) }
             notifyState("核心运行")
@@ -344,14 +357,15 @@ class ConnectionService : VpnService() {
         // No periodic work in event-based home standby or screen standby.
         val interval = when {
             desired == DesiredConnection.SCREEN_STANDBY -> null
-            automatic && prefs.detection == DetectionMode.HTTP -> prefs.interval.toLong() * 1000
+            checkHome && prefs.detection == DetectionMode.HTTP -> prefs.interval.toLong() * 1000
             coreActive -> maintenancePolicy.interval(interactive, SystemClock.elapsedRealtime())
             else -> null
         }
         if (interval != null) maintenance = scope.launch { delay(interval); events.trySend(Unit) }
     }
 
-    private suspend fun sample(syncRoutes: Boolean = false, refreshPeers: Boolean = false, readyStatus: EngineStatus? = null) {
+    private suspend fun sample(syncRoutes: Boolean = false, refreshPeers: Boolean = false,
+                               readyStatus: EngineStatus? = null, observed: NetworkObservation? = null) {
         val previous = topologySample
         val refresh = topologyPolicy.needed(SystemClock.elapsedRealtime(), syncRoutes || refreshPeers || previous == null)
         val cachedCidr = if (refresh) "" else previous?.cidr.orEmpty()
@@ -359,21 +373,33 @@ class ConnectionService : VpnService() {
         check(status.alive) { "核心进程已退出" }
         // Finish the in-flight reply on pause, then stop before another peer
         // query or network scan. Background routing maintenance still runs.
-        if (!syncRoutes && !(app.uiVisible.value && app.uiDataVisible.value && screenInteractive.value)) {
-            lastSample = null
+        if (!app.store.load().requested ||
+            (!syncRoutes && !(app.uiVisible.value && app.uiDataVisible.value && screenInteractive.value))) {
+            traffic.reset()
             return
         }
         if (refresh || previous?.cidr != status.cidr) {
-            val peers = if (runningMode == ConnectionMode.VPN) vpnEngine.peers() else {
+            val peers = if (runningMode == ConnectionMode.VPN) app.vpnEngine.peers() else {
                 val response = app.engine.peers()
                 withContext(Dispatchers.Default) { PeerCodec.decode(response) }
             }
-            val network = withContext(Dispatchers.IO) { detector.observe() }
-            val plan = withContext(Dispatchers.Default) {
-                if (previous != null && previous.cidr == status.cidr &&
-                    previous.network.physicalNetworks == network.physicalNetworks &&
-                    RoutePlanner.sameDestinations(previous.peers, peers)) previous.plan
-                else RoutePlanner.plan(status.cidr, peers, network.physicalNetworks)
+            val sameDestinations = previous != null && previous.cidr == status.cidr &&
+                withContext(Dispatchers.Default) { RoutePlanner.sameDestinations(previous.peers, peers) }
+            // RTT-only changes need no interface enumeration every three seconds.
+            // Network events, address changes and new destinations bypass the cache.
+            val now = SystemClock.elapsedRealtime()
+            val changed = externalWakePending.get()
+            val network = if (previous != null && !networkPolicy.needed(now, syncRoutes || changed || !sameDestinations)) {
+                previous.network
+            } else {
+                val current = observed?.takeUnless { changed } ?: withContext(Dispatchers.IO) { detector.observe() }
+                networkPolicy.refreshed(now)
+                current
+            }
+            val plan = if (previous != null && sameDestinations &&
+                previous.network.physicalNetworks == network.physicalNetworks) previous.plan
+            else withContext(Dispatchers.Default) {
+                RoutePlanner.plan(status.cidr, peers, network.physicalNetworks)
             }
             topologySample = TopologySample(status.cidr, peers, plan, network)
             topologyPolicy.refreshed(SystemClock.elapsedRealtime())
@@ -386,6 +412,7 @@ class ConnectionService : VpnService() {
         val peers = topology.peers
         val plan = topology.plan
         val network = topology.network
+        if (!app.store.load().requested) return
         var synced = false
         if (syncRoutes) {
             check(plan.routes.isNotEmpty()) { "虚拟网段与物理网络冲突，或没有可用的 IPv4 路由" }
@@ -396,7 +423,7 @@ class ConnectionService : VpnService() {
             val leaseHeld = runningMode != ConnectionMode.ROOT || status.table.isNotBlank()
             val routeSyncNeeded = maintenancePolicy.routeSyncNeeded(plan.routes, leaseHeld, clock, status.cidr)
             if (runningMode == ConnectionMode.VPN) {
-                vpnEngine.sync(this, plan.routes)
+                app.vpnEngine.sync(this, plan.routes)
                 maintenancePolicy.routesSynced(plan.routes, clock, status.cidr)
             } else {
                 if (routeSyncNeeded) {
@@ -414,37 +441,36 @@ class ConnectionService : VpnService() {
                 }
             }
         }
-        val now = SystemClock.elapsedRealtime()
-        val old = lastSample
-        val seconds = if (old == null) 0f else (now - old.first) / 1000f
-        val rx = if (seconds <= 0 || status.rx < (old?.second?.rx ?: 0)) 0f else (status.rx - (old?.second?.rx ?: status.rx)) / seconds
-        val tx = if (seconds <= 0 || status.tx < (old?.second?.tx ?: 0)) 0f else (status.tx - (old?.second?.tx ?: status.tx)) / seconds
-        val sampleVisible = app.uiVisible.value && app.uiDataVisible.value && screenInteractive.value
-        lastSample = if (sampleVisible) now to status else null
         val routing = if (synced) backendStatus() else status
+        if (!app.store.load().requested) return
+        check(routing.alive) { "核心进程已退出" }
+        val now = SystemClock.elapsedRealtime()
+        if (app.uiVisible.value && app.uiDataVisible.value && screenInteractive.value) {
+            traffic.record(now, routing.rx, routing.tx)
+        } else traffic.reset()
         if (routing.hotspot != app.dashboard.value.hotspot) {
             app.diagnostics.event(LogEvent.HOTSPOT_STATE_CHANGED, mode = runningMode?.name, code = routing.hotspot.ordinal)
         }
-        app.dashboard.update { it.copy(active = true, cidr = status.cidr, peers = peers, rxRate = rx, txRate = tx,
-            samples = if (sampleVisible) (it.samples + (rx to tx)).takeLast(40) else it.samples,
+        app.dashboard.update { it.copy(active = true, cidr = status.cidr, peers = peers, samples = traffic.samples,
             routeCount = plan.routes.size, table = routing.table,
             priority = routing.priority, vpn = network.vpnActive, excluded = plan.excluded, updatedAt = System.currentTimeMillis(),
-            rxTotal = status.rx, txTotal = status.tx, uptimeSeconds = (now - coreStartedAt).coerceAtLeast(0) / 1000,
+            rxTotal = routing.rx, txTotal = routing.tx, uptimeSeconds = (now - coreStartedAt).coerceAtLeast(0) / 1000,
             connectionMode = runningMode ?: app.store.load().connectionMode,
             underlay = network.label, hotspot = routing.hotspot) }
     }
 
     private suspend fun backendStatus(cachedCidr: String = "") =
-        if (runningMode == ConnectionMode.VPN) vpnEngine.status(cachedCidr) else app.engine.status()
+        if (runningMode == ConnectionMode.VPN) app.vpnEngine.status(cachedCidr) else app.engine.status()
     private suspend fun stopBackend() {
         coreActive = false
-        lastSample = null
+        traffic.reset()
         topologyPolicy.reset()
+        networkPolicy.reset()
         topologySample = null
         maintenancePolicy.reset()
         if (runningMode != null) app.diagnostics.event(LogEvent.CORE_STOP, mode = runningMode?.name)
         when (runningMode) {
-            ConnectionMode.VPN -> vpnEngine.stop(owner)
+            ConnectionMode.VPN -> app.vpnEngine.stop(owner)
             ConnectionMode.ROOT -> app.engine.stop(owner)
             null -> Unit
         }
@@ -500,6 +526,10 @@ class ConnectionService : VpnService() {
     }
 
     companion object {
+        private val TRANSPORTS = intArrayOf(NetworkCapabilities.TRANSPORT_WIFI, NetworkCapabilities.TRANSPORT_CELLULAR,
+            NetworkCapabilities.TRANSPORT_ETHERNET, NetworkCapabilities.TRANSPORT_VPN)
+        private val CAPABILITIES = intArrayOf(NetworkCapabilities.NET_CAPABILITY_NOT_VPN,
+            NetworkCapabilities.NET_CAPABILITY_INTERNET, NetworkCapabilities.NET_CAPABILITY_VALIDATED)
         const val START = "com.tiernest.app.START"
         const val STOP = "com.tiernest.app.STOP"
         const val RECONCILE = "com.tiernest.app.RECONCILE"

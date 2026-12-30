@@ -24,6 +24,14 @@ for (const input of [
 const fixed = configHelpers.parseToml('ipv4 = "10.42.0.12/24"\ncustom_root = "keep"\n');
 assert.equal(parse(configHelpers.generateToml(fixed)).ipv4, '10.42.0.12/24');
 assert.equal(parse(configHelpers.generateToml(fixed)).custom_root, 'keep');
+const minimal = configHelpers.parseToml('dhcp = true\n');
+assert.equal(minimal.flags.dev_name, '');
+assert.equal(minimal.flags.enable_ipv6, true);
+assert.equal(minimal.flags.bind_device, true);
+assert.deepEqual(Array.from(minimal.listeners), []);
+const explicit = configHelpers.parseToml('[flags]\nenable_ipv6 = false\nbind_device = false\n');
+assert.equal(explicit.flags.enable_ipv6, false);
+assert.equal(explicit.flags.bind_device, false);
 
 const sourcePath = process.argv[2] || 'module/config/config.toml';
 const source = fs.readFileSync(sourcePath, 'utf8');

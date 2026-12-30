@@ -13,8 +13,10 @@ crate-type = ["cdylib"]
 [dependencies]
 easytier = { git = "https://github.com/EasyTier/EasyTier.git", rev = "2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c" }
 easytier-core = { git = "https://github.com/EasyTier/EasyTier.git", rev = "2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c", default-features = false }
+easytier-proto = { git = "https://github.com/EasyTier/EasyTier.git", rev = "2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c", default-features = false }
 jni = "=0.21.1"
 once_cell = "1.18"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
 uuid = "1"

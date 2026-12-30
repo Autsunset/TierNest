@@ -33,8 +33,16 @@ private val configTabs = ConfigTab.entries.map { it.label }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable fun NetworkConfiguration(model: AppModel, onImport: () -> Unit) {
-    val draft by model.editor.collectAsStateWithLifecycle()
+    val current by model.editor.collectAsStateWithLifecycle()
     val busy by model.busy.collectAsStateWithLifecycle()
+    val draft = current
+    if (draft == null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            if (busy) CircularProgressIndicator()
+            else OutlinedButton(onClick = model::reloadConfig) { Text("重新读取配置") }
+        }
+        return
+    }
     val error by model.editorError.collectAsStateWithLifecycle()
     val prefs by model.prefs.collectAsStateWithLifecycle()
     val focus = LocalFocusManager.current
@@ -97,7 +105,7 @@ private val configTabs = ConfigTab.entries.map { it.label }
                         ConfigTab.IDENTITY -> {
                             item("identity") { IdentityFields(form, issue, model::editForm) }
                             item("device") {
-                                val systemName by model.deviceName.collectAsStateWithLifecycle()
+                                val systemName by model.deviceName.collectAsStateWithLifecycle(initialValue = "")
                                 DeviceFields(form, systemName, issue, model::editForm)
                             }
                             item("next") {
@@ -151,7 +159,7 @@ private val configTabs = ConfigTab.entries.map { it.label }
     var reload by remember { mutableStateOf(false) }
     val status = when {
         draft.dirty -> "有未保存的修改"
-        draft.savedText == ConfigCodec.template -> "尚未配置"
+        draft.saved.text == ConfigCodec.template -> "尚未配置"
         else -> "已保存"
     }
     val actions: @Composable () -> Unit = {
@@ -229,7 +237,7 @@ private val configTabs = ConfigTab.entries.map { it.label }
     SettingsCard {
         SectionTitle(Icons.Rounded.Devices, "本机设置")
         EditorField("设备名称", form.hostname, { text -> edit { it.copy(hostname = text) } },
-            hint = if (form.hostname.isBlank()) "自动使用 $systemName" else "", placeholder = systemName)
+            hint = if (form.hostname.isBlank() && systemName.isNotBlank()) "自动使用 $systemName" else "", placeholder = systemName)
         PreferenceSwitch("自动分配 IPv4", if (form.dhcp) "通过 DHCP 获取虚拟地址" else "手动指定虚拟地址", form.dhcp) { value ->
             edit { it.copy(dhcp = value) }
         }

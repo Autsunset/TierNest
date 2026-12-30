@@ -2,7 +2,9 @@ package com.tiernest.app
 
 import android.app.Application
 import com.tiernest.app.data.AppStore
+import com.tiernest.app.data.ConfigurationBackups
 import com.tiernest.app.engine.RootEngine
+import com.tiernest.app.engine.VpnEngine
 import com.tiernest.app.diagnostics.AppDiagnostics
 import com.tiernest.app.diagnostics.LogEvent
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -12,7 +14,7 @@ data class Dashboard(
     val busy: Boolean = false, val cidr: String = "", val routeCount: Int = 0,
     val table: String = "", val priority: String = "", val vpn: Boolean = false,
     val peers: List<com.tiernest.app.data.Peer> = emptyList(), val samples: List<Pair<Float, Float>> = emptyList(),
-    val rxRate: Float = 0f, val txRate: Float = 0f, val excluded: List<String> = emptyList(),
+    val excluded: List<String> = emptyList(),
     val error: String = "", val updatedAt: Long = 0,
     val rxTotal: Long = 0, val txTotal: Long = 0, val uptimeSeconds: Long = 0,
     val connectionMode: com.tiernest.app.data.ConnectionMode = com.tiernest.app.data.ConnectionMode.VPN,
@@ -23,9 +25,9 @@ data class Dashboard(
 class TierNestApp : Application() {
     lateinit var diagnostics: AppDiagnostics; private set
     lateinit var store: AppStore; private set
-    lateinit var engine: RootEngine; private set
-    lateinit var backups: com.tiernest.app.data.ConfigurationBackups; private set
-    lateinit var vpnEngine: com.tiernest.app.engine.VpnEngine; private set
+    val engine by lazy { RootEngine(this, diagnostics) }
+    val backups by lazy { ConfigurationBackups(this) }
+    val vpnEngine by lazy { VpnEngine(this) }
     val dashboard = MutableStateFlow(Dashboard())
     val uiVisible = MutableStateFlow(false)
     val uiDataVisible = MutableStateFlow(false)
@@ -37,8 +39,5 @@ class TierNestApp : Application() {
         diagnostics.event(LogEvent.APP_START)
         store = AppStore(this)
         dashboard.value = Dashboard(error = store.load().lastConnectionError)
-        engine = RootEngine(this, diagnostics)
-        backups = com.tiernest.app.data.ConfigurationBackups(this)
-        vpnEngine = com.tiernest.app.engine.VpnEngine(this)
     }
 }

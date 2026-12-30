@@ -13,6 +13,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -21,11 +22,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 
 object AppMotion {
     const val PAGE_MS = 180
@@ -71,11 +74,14 @@ object AppMotion {
         return
     }
     val shape = RoundedCornerShape(if (appearance.console) 22.dp else 24.dp)
-    val fill = if (appearance.dark) listOf(Color(0xFF253246).copy(alpha = 0.8f), Color(0xFF172334).copy(alpha = 0.9f))
-        else listOf(Color.White.copy(alpha = 0.94f), Color.White.copy(alpha = 0.70f))
-    val shell = if (appearance.console) Modifier.background(Brush.linearGradient(fill))
-        .border(1.dp, if (appearance.dark) Color.White.copy(alpha = 0.10f) else Color.White, shape)
-        else Modifier.background(colors.surfaceContainerLow)
+    val shell = if (appearance.console) {
+        val fill = remember(appearance.dark) {
+            Brush.linearGradient(if (appearance.dark)
+                listOf(Color(0xFF253246).copy(alpha = 0.8f), Color(0xFF172334).copy(alpha = 0.9f))
+            else listOf(Color.White.copy(alpha = 0.94f), Color.White.copy(alpha = 0.70f)))
+        }
+        Modifier.background(fill).border(1.dp, if (appearance.dark) Color.White.copy(alpha = 0.10f) else Color.White, shape)
+    } else Modifier.background(colors.surfaceContainerLow)
     Column(modifier.fillMaxWidth().clip(shape).then(shell).padding(padding), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
 }
 
@@ -83,8 +89,9 @@ object AppMotion {
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         if (onBack != null) IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回设置") }
         Column(Modifier.weight(1f)) {
-            if (subtitle.isNotEmpty()) Text(subtitle, color = MaterialTheme.colorScheme.primary, fontSize = 11.sp, letterSpacing = 1.sp)
-            Text(title, fontWeight = FontWeight.Bold, fontSize = 27.sp, modifier = Modifier.padding(top = 4.dp))
+            Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
+                modifier = Modifier.semantics { heading() })
+            if (subtitle.isNotEmpty()) Text(subtitle, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
         }
         trailing?.invoke()
     }
@@ -92,11 +99,13 @@ object AppMotion {
 
 @Composable fun GroupLabel(title: String) {
     Text(title, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge,
-        modifier = Modifier.padding(start = 6.dp, top = 8.dp, bottom = 2.dp))
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(start = 6.dp, top = 4.dp, bottom = 2.dp).semantics { heading() })
 }
 
 @Composable fun PreferenceRow(icon: ImageVector, title: String, summary: String, value: String = "", onClick: () -> Unit) {
-    if (LocalAppearance.current.hyper) {
+    val largeText = LocalDensity.current.fontScale >= 1.3f
+    if (LocalAppearance.current.hyper && !largeText) {
         top.yukonga.miuix.kmp.extra.SuperArrow(title = title, summary = summary,
             rightText = value.takeIf { it.isNotBlank() }, onClick = onClick,
             leftAction = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(end = 14.dp).size(24.dp)) })
@@ -108,9 +117,10 @@ object AppMotion {
             MaterialTheme.colorScheme.primary.copy(alpha = 0.10f), RoundedCornerShape(12.dp)).padding(10.dp).size(20.dp))
         Column(Modifier.weight(1f)) {
             Text(title, fontWeight = FontWeight.Medium)
+            if (largeText && value.isNotEmpty()) Text(value, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
             Text(summary, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
-        if (value.isNotEmpty()) Text(value, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+        if (!largeText && value.isNotEmpty()) Text(value, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
         Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
     }
 }
@@ -128,18 +138,19 @@ object AppMotion {
 }
 
 @Composable fun ChoiceStrip(labels: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
-    if (LocalAppearance.current.hyper) {
+    if (LocalAppearance.current.hyper && LocalDensity.current.fontScale < 1.3f) {
         top.yukonga.miuix.kmp.basic.TabRow(tabs = labels, selectedTabIndex = selected, modifier = modifier, onTabSelected = onSelect)
         return
     }
-    Row(modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainer)
+    Row(modifier.fillMaxWidth().height(IntrinsicSize.Min).clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainer)
         .padding(4.dp).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         labels.forEachIndexed { index, title ->
-            Box(Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+            Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(12.dp))
                 .background(if (selected == index) MaterialTheme.colorScheme.surface else Color.Transparent)
                 .selectable(selected == index, role = Role.Tab, onClick = { onSelect(index) })
-                .heightIn(min = 44.dp).padding(horizontal = 5.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
-                Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = if (selected == index) FontWeight.SemiBold else FontWeight.Normal,
+                .heightIn(min = 44.dp).padding(horizontal = 3.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
+                Text(title, style = MaterialTheme.typography.labelLarge, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    fontWeight = if (selected == index) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (selected == index) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }

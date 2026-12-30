@@ -3,6 +3,7 @@ package com.tiernest.app.engine
 import android.content.Context
 import com.tiernest.app.data.ConfigCodec
 import com.tiernest.app.data.ConnectionMode
+import com.tiernest.app.data.NetworkForm
 import com.tiernest.app.data.RootPeerBootstrap
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
@@ -111,16 +112,17 @@ class RootEngine(private val context: Context, private val diagnostics: AppDiagn
         callLocked(current, "sync")
     }
 
-    suspend fun validate(config: String): String {
+    suspend fun validate(config: String): NetworkForm {
         // Reject invalid local input before entering an existing Root session's
         // lifecycle; a malformed draft cannot interrupt the connected core.
-        val effective = withContext(Dispatchers.IO) {
-            ConfigCodec.effective(config, defaultHostname = com.tiernest.app.data.DeviceName.current(context))
+        val prepared = withContext(Dispatchers.IO) {
+            ConfigCodec.prepare(config, ConnectionMode.ROOT, com.tiernest.app.data.DeviceName.current(context))
         }
-        return command(preserveOnOperationFailure = true) {
-            File(stage, "effective.toml").writeText(effective)
+        command(preserveOnOperationFailure = true) {
+            File(stage, "effective.toml").writeText(prepared.text)
             it.call("validate")
         }
+        return prepared.form
     }
 
     suspend fun backup(config: String): String = command(preserveOnOperationFailure = true) {

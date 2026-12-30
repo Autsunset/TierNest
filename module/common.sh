@@ -463,11 +463,13 @@ capture_transport_endpoints() (
 )
 
 read_counter() {
-    file=$1
-    value=0
-    [ -r "$file" ] && value=$(cat "$file" 2>/dev/null)
-    case "$value" in *[!0-9]*|'') value=0;; esac
-    echo "$value"
+    counter_value=0
+    if [ -r "$1" ]; then
+        IFS= read -r counter_value < "$1" || :
+        case "$counter_value" in *[!0-9]*|'') counter_value=0;; esac
+    fi
+    # Metrics can emit a named counter directly without a command substitution.
+    printf '%s%s\n' "${2:-}" "$counter_value"
 }
 
 increment_counter() {
@@ -534,8 +536,8 @@ get_toml_bool() (
 
 tcp_compatibility_state() (
     [ -r "$COMMAND_ARGS" ] && { echo command-args; exit 0; }
-    kcp=$(get_toml_bool enable_kcp_proxy false)
-    smoltcp=$(get_toml_bool use_smoltcp false)
+    kcp=${1:-$(get_toml_bool enable_kcp_proxy false)}
+    smoltcp=${2:-$(get_toml_bool use_smoltcp false)}
     if [ "$kcp" != "true" ]; then
         echo recommended
     elif [ "$smoltcp" = "true" ]; then
@@ -554,7 +556,7 @@ log_tcp_compatibility() {
     [ -n "$configured_dev" ] || configured_dev=auto-tunX
     kcp=$(get_toml_bool enable_kcp_proxy false)
     smoltcp=$(get_toml_bool use_smoltcp false)
-    compatibility=$(tcp_compatibility_state)
+    compatibility=$(tcp_compatibility_state "$kcp" "$smoltcp")
     log_msg "EasyTier TCP config dev_name=$configured_dev kcp_proxy=$kcp smoltcp=$smoltcp compatibility=$compatibility"
     if [ "$compatibility" = "kcp-kernel-risk" ]; then
         log_msg "WARN: KCP kernel TCP path may cause Ping/ICMP to work while HTTP/SSH TCP times out on some Android ROMs; disable KCP or enable smoltcp"
@@ -611,7 +613,9 @@ pid_matches_core() {
 
 core_pid() {
     if [ -r "$PID_FILE" ]; then
-        pid=$(cat "$PID_FILE" 2>/dev/null)
+        pid=""
+        IFS= read -r pid 2>/dev/null < "$PID_FILE" || :
+        case "$pid" in *[!0-9]*) pid="";; esac
         if pid_matches_core "$pid"; then
             echo "$pid"
             return 0
@@ -625,7 +629,7 @@ core_pid() {
             return 0
         fi
     done
-    rm "$PID_FILE" 2>/dev/null
+    [ ! -f "$PID_FILE" ] || rm "$PID_FILE" 2>/dev/null
     return 1
 }
 
@@ -634,7 +638,8 @@ core_running() {
 }
 
 managed_script_pid() (
-    script_pid=$(cat "$1" 2>/dev/null) || exit 1
+    script_pid=""
+    IFS= read -r script_pid 2>/dev/null < "$1" || [ -n "$script_pid" ] || exit 1
     case "$script_pid" in *[!0-9]*|'') exit 1;; esac
     [ -r "$PROC_ROOT/$script_pid/cmdline" ] || exit 1
     tr '\000' '\n' < "$PROC_ROOT/$script_pid/cmdline" 2>/dev/null | grep -Fqx "$MODDIR/$2" || exit 1
@@ -836,14 +841,25 @@ print_supervision_status() (
     echo "home_check_interval=$(home_check_interval)"
     echo "home_watch_error=$(cat "$HOME_WATCH_ERROR_FILE" 2>/dev/null || true)"
     home_records=$(home_network_records)
-    if [ -n "$home_records" ]; then echo 'home_configured=1'; else echo 'home_configured=0'; fi
-    echo "home_network_count=$(printf '%s\n' "$home_records" | awk 'NF{n++} END{print n+0}')"
-    echo "home_networks_b64=$(printf '%s\n' "$home_records" | base64 | tr -d '\r\n')"
+    if [ -n "$home_records" ]; then
+        echo 'home_configured=1'
+        # Retain first-record fields for older status readers.
+        printf '%s\n' "$home_records" | awk -F '|' '
+            NF {n++}
+            NF == 5 && !first {
+                print "home_gateway=" $2; print "home_target=" $4; print "home_port=" $5
+                first=1
+            }
+            END {print "home_network_count=" n+0}'
+        echo "home_networks_b64=$(printf '%s\n' "$home_records" | base64 | tr -d '\r\n')"
+    else
+        echo 'home_configured=0'
+        echo 'home_network_count=0'
+        echo 'home_networks_b64='
+    fi
     echo "home_active_id=$(cat "$HOME_PAUSED_FILE" 2>/dev/null || true)"
     if [ -f "$HOME_PAUSED_FILE" ]; then echo 'home_paused=1'; else echo 'home_paused=0'; fi
     echo "home_watch_pid=$(managed_script_pid "$HOME_WATCH_PID_FILE" home_watch.sh 2>/dev/null || echo stopped)"
-    # Retain first-record fields for older status readers.
-    printf '%s\n' "$home_records" | awk -F '|' 'NF==5 {print "home_gateway=" $2; print "home_target=" $4; print "home_port=" $5; exit}'
     for marker in manual_stop disable remove; do
         case "$marker" in manual_stop) marker_path=$MANUAL_STOP_FILE;; *) marker_path="$MODDIR/$marker";; esac
         if [ -f "$marker_path" ]; then echo "$marker=1"; else echo "$marker=0"; fi
@@ -1153,17 +1169,17 @@ health_probe_state() {
 }
 
 easytier_app_vpn_state() (
-    if command -v dumpsys >/dev/null 2>&1; then
-        if command -v timeout >/dev/null 2>&1; then
-            output=$(timeout 5 dumpsys connectivity 2>/dev/null || true)
-        else
-            output=$(dumpsys connectivity 2>/dev/null || true)
-        fi
-        printf '%s\n' "$output" | grep -Eiq 'VPN:[^[:space:]]*easytier|VPN:com\.kkrainbow\.easytier|sessionId=TauriVpnService' || exit 1
-        printf '%s\n' "$output" | grep -Ei 'VPN:[^[:space:]]*easytier|VPN:com\.kkrainbow\.easytier|sessionId=TauriVpnService' | head -n 1
-        exit 0
-    fi
-    exit 1
+    command -v dumpsys >/dev/null 2>&1 || exit 1
+    set -- dumpsys connectivity
+    if command -v timeout >/dev/null 2>&1; then set -- timeout 5 "$@"; fi
+    # Stream the report. Keep only the first matching line, even on devices
+    # whose connectivity dump contains a large network history.
+    { "$@" 2>/dev/null || :; } | awk '
+        !found && tolower($0) ~ /vpn:[^[:space:]]*easytier|sessionid=taurivpnservice/ {
+            print
+            found=1
+        }
+        END {exit !found}'
 )
 
 easytier_app_vpn_active() {
@@ -1217,6 +1233,30 @@ underlay_signature() (
     echo none
 )
 
+# Read these four counts together, once per overview. A missing state file is
+# normal before the first sync or immediately after a stop.
+print_route_counts() {
+    if [ "${OVERVIEW_SAMPLE_READY:-0}" = 1 ]; then
+        printf '%s\n' "$OVERVIEW_ROUTE_COUNTS"
+        return
+    fi
+    awk -v overrides="$LOCAL_ROUTE_OVERRIDES_FILE" -v routes="$ANDROID_ROUTE_SPECS_FILE" \
+        -v tables="$ANDROID_ROUTE_TABLES_FILE" -v endpoints="$TRANSPORT_ENDPOINTS_FILE" '
+        function count(file, active, line, n) {
+            n = 0
+            while ((getline line < file) > 0)
+                if (active ? line ~ /^active / : length(line) > 0) n++
+            close(file)
+            return n
+        }
+        BEGIN {
+            print "local_route_override_count=" count(overrides, 0)
+            print "android_app_route_count=" count(routes, 0)
+            print "android_app_table_count=" count(tables, 0)
+            print "transport_endpoint_count=" count(endpoints, 1)
+        }'
+}
+
 # UI-only snapshot values. Recovery code always calls the original live probes.
 overview_sample() {
     if [ "${OVERVIEW_SAMPLE_READY:-0}" = 1 ]; then
@@ -1235,7 +1275,7 @@ overview_sample() {
     case "$1" in
         pid) core_pid 2>/dev/null || true ;;
         tun) find_tun_device 2>/dev/null || true ;;
-        vpn) external_vpn_state 2>/dev/null || true ;;
+        vpn) shift; external_vpn_state "$@" 2>/dev/null || true ;;
         app) if easytier_app_vpn_active; then echo active; else echo inactive; fi ;;
         underlay) underlay_signature ;;
         rpc) easytier_rpc_state ;;
@@ -1244,25 +1284,40 @@ overview_sample() {
     esac
 }
 
+# Called only inside a single command's subshell. An overview that also needs
+# topology can use the same route list for RPC health and the visible graph.
+read_rpc_snapshot() {
+    rpc_routes='[]'
+    rpc_result=unavailable
+    [ -x "$CLI" ] || return 0
+    rpc_timeout=$1
+    set -- "$CLI" --rpc-portal "$(get_rpc_portal)" -o json route list
+    if command -v timeout >/dev/null 2>&1; then set -- timeout "$rpc_timeout" "$@"; fi
+    if ! rpc_routes=$("$@" 2>/dev/null); then
+        rpc_routes='[]'
+        rpc_result=timeout
+        return 0
+    fi
+    case "$rpc_routes" in
+        *'"next_hop_hostname"'*) rpc_result=healthy ;;
+        *) rpc_result=invalid ;;
+    esac
+}
+
+print_rpc_routes() {
+    # Ignore leading whitespace and reject diagnostic text. The UI parses the
+    # array before rendering any nodes.
+    rpc_indent=${rpc_routes%%[![:space:]]*}
+    case "${rpc_routes#"$rpc_indent"}" in
+        '['*) printf '%s\n' "$rpc_routes" ;;
+        *) echo '[]' ;;
+    esac
+}
+
 easytier_rpc_state() (
     core_running || { echo stopped; exit 0; }
-    [ -x "$CLI" ] || { echo unavailable; exit 0; }
-    portal=$(get_rpc_portal)
-    if command -v timeout >/dev/null 2>&1; then
-        output=$(timeout 5 "$CLI" --rpc-portal "$portal" -o json route list 2>/dev/null) || {
-            echo timeout
-            exit 0
-        }
-    else
-        output=$("$CLI" --rpc-portal "$portal" -o json route list 2>/dev/null) || {
-            echo timeout
-            exit 0
-        }
-    fi
-    case "$output" in
-        *'"next_hop_hostname"'*) echo healthy ;;
-        *) echo invalid ;;
-    esac
+    read_rpc_snapshot 5
+    echo "$rpc_result"
 )
 
 live_transport_endpoint_count() (
@@ -1277,8 +1332,9 @@ live_transport_endpoint_count() (
 )
 
 external_vpn_state() {
-    easytier_dev=""
-    if core_running; then easytier_dev=$(find_tun_device 2>/dev/null || true); fi
+    # An explicitly empty TUN is also a sampled result. Other callers use a
+    # fresh lookup, which includes the managed-core identity check.
+    easytier_dev=${1-$(find_tun_device 2>/dev/null || true)}
     ip -o -4 addr show 2>/dev/null | awk -v easytier="$easytier_dev" '
         {
             name=$2

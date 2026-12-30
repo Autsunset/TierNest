@@ -7,6 +7,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import com.tiernest.app.AppModel
 import com.tiernest.app.data.ConfigCodec
+import com.tiernest.app.data.ConfigSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -14,7 +15,7 @@ import java.io.ByteArrayOutputStream
 @Composable fun rememberConfigurationImport(model: AppModel, onImported: () -> Unit): () -> Unit {
     val context = LocalContext.current
     val latestImported by rememberUpdatedState(onImported)
-    var pending by remember { mutableStateOf<String?>(null) }
+    var pending by remember { mutableStateOf<ConfigSnapshot?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) model.task {
             val text = context.contentResolver.openInputStream(uri)?.use { input ->
@@ -28,16 +29,17 @@ import java.io.ByteArrayOutputStream
                 require(output.size() <= ConfigCodec.MAX_BYTES) { "配置不能超过 256 KiB" }
                 Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(output.toByteArray())).toString()
             } ?: error("无法读取配置文件")
-            ConfigCodec.parse(text)
+            val imported = ConfigCodec.snapshot(text)
             withContext(Dispatchers.Main) {
-                if (model.editor.value.dirty) pending = text
-                else { model.importDraft(text); latestImported() }
+                val draft = checkNotNull(model.editor.value) { "请先读取组网配置" }
+                if (draft.dirty) pending = imported
+                else { model.importDraft(imported); latestImported() }
             }
         }
     }
-    pending?.let { text -> AlertDialog(onDismissRequest = { pending = null }, title = { Text("替换当前草稿？") },
+    pending?.let { imported -> AlertDialog(onDismissRequest = { pending = null }, title = { Text("替换当前草稿？") },
         text = { Text("当前有未保存的修改。导入后可先检查内容，已保存的配置不会改变。") },
-        confirmButton = { TextButton(onClick = { model.importDraft(text); pending = null; latestImported() }) { Text("导入草稿") } },
+        confirmButton = { TextButton(onClick = { model.importDraft(imported); pending = null; latestImported() }) { Text("导入草稿") } },
         dismissButton = { TextButton(onClick = { pending = null }) { Text("取消") } }) }
     return {
         try { picker.launch(arrayOf("*/*")) }

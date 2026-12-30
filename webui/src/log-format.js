@@ -1,34 +1,50 @@
-const escapeHtml = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const escapeHtml = value => value.replace(/[&<>"']/g, character => entities[character]);
 const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const token = /(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})|(\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?:\/[0-9]{1,2})?\b)|(\bINFO\b|\[INFO\])|(\bWARN(?:ING)?\b|\[WARN(?:ING)?\])|(\bERROR\b|\[ERROR\]|\bFAIL\b)/g;
 
-// Match only plaintext. Even keywords such as INFO, class, < or & cannot rewrite
-// generated markup. Intersect syntax/search ranges so cross-token matches work.
+function tokenClass(match) {
+  if (match[1]) return 'log-token-time';
+  if (match[2]) return 'log-token-ip';
+  if (match[3]) return 'log-token-info';
+  if (match[4]) return 'log-token-warn';
+  return 'log-token-error';
+}
+
+// Both iterators are already in text order. Merge their boundaries in one
+// pass, escaping only the raw text and never searching generated markup.
+function renderLine(raw, search) {
+  const tokens = raw.matchAll(token);
+  const matches = search && raw.matchAll(search);
+  let syntax = tokens.next().value;
+  let hit = matches?.next().value;
+  let html = '<div class="log-line">';
+  let position = 0;
+  while (position < raw.length) {
+    const inToken = syntax && syntax.index <= position;
+    const inSearch = hit && hit.index <= position;
+    const tokenBoundary = inToken ? syntax.index + syntax[0].length : syntax?.index ?? raw.length;
+    const searchBoundary = inSearch ? hit.index + hit[0].length : hit?.index ?? raw.length;
+    const end = Math.min(tokenBoundary, searchBoundary);
+    const content = escapeHtml(raw.slice(position, end));
+    let classes = inToken ? tokenClass(syntax) : '';
+    if (inSearch) classes += classes ? ' log-token-highlight' : 'log-token-highlight';
+    html += classes ? `<span class="${classes}">${content}</span>` : content;
+    if (inToken && end === tokenBoundary) syntax = tokens.next().value;
+    if (inSearch && end === searchBoundary) hit = matches.next().value;
+    position = end;
+  }
+  return html + '</div>';
+}
+
+export function createLogFormatter(keyword) {
+  const needle = String(keyword ?? '');
+  const search = needle ? new RegExp(escapeRegExp(needle), 'gi') : null;
+  return line => renderLine(String(line), search);
+}
+
 export function formatLogLine(rawLine, keyword = '') {
-  const raw = String(rawLine);
-  const syntax = [];
-  const search = [];
-  const token = /(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})|(\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?:\/[0-9]{1,2})?\b)|(\bINFO\b|\[INFO\])|(\bWARN(?:ING)?\b|\[WARN(?:ING)?\])|(\bERROR\b|\[ERROR\]|\bFAIL\b)/g;
-  for (const match of raw.matchAll(token)) {
-    const type = match[1] ? 'time' : match[2] ? 'ip' : match[3] ? 'info' : match[4] ? 'warn' : 'error';
-    syntax.push({ start: match.index, end: match.index + match[0].length, type });
-  }
-  if (keyword) {
-    const pattern = new RegExp(escapeRegExp(String(keyword)), 'gi');
-    for (const match of raw.matchAll(pattern)) search.push({ start: match.index, end: match.index + match[0].length });
-  }
-  const boundaries = [...new Set([0, raw.length, ...syntax.flatMap(r => [r.start, r.end]), ...search.flatMap(r => [r.start, r.end])])].sort((a, b) => a - b);
-  let html = '', s = 0, k = 0;
-  for (let i = 0; i < boundaries.length - 1; i++) {
-    const start = boundaries[i], end = boundaries[i + 1];
-    while (syntax[s] && syntax[s].end <= start) s++;
-    while (search[k] && search[k].end <= start) k++;
-    const classes = [];
-    if (syntax[s]?.start <= start && syntax[s].end >= end) classes.push(`log-token-${syntax[s].type}`);
-    if (search[k]?.start <= start && search[k].end >= end) classes.push('log-token-highlight');
-    const content = escapeHtml(raw.slice(start, end));
-    html += classes.length ? `<span class="${classes.join(' ')}">${content}</span>` : content;
-  }
-  return `<div class="log-line">${html}</div>`;
+  return createLogFormatter(keyword)(rawLine);
 }
 
 export function filterLogLines(lines, keyword) {

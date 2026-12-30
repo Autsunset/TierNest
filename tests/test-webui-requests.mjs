@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { LatestRequest } from '../webui/src/requests.js';
-import { formatLogLine, filterLogLines } from '../webui/src/log-format.js';
+import { createLogFormatter, formatLogLine, filterLogLines } from '../webui/src/log-format.js';
 const tick = () => Promise.resolve();
 const gate = new LatestRequest();
 let reads = 0;
@@ -35,6 +35,10 @@ for (const keyword of ['INFO', 'info', 'class', '<', '&', '10.0.0.1', '[foo]', '
   assert.equal(plaintext, raw, `search must not change text: ${keyword}`);
 }
 assert.match(formatLogLine('INFO hi', 'INFO'), /class="log-token-info log-token-highlight">INFO<\/span>/);
+const highlight = createLogFormatter('FO <');
+const highlighted = highlight('INFO <x>');
+assert.match(highlighted, /log-token-info log-token-highlight">FO<\/span><span class="log-token-highlight"> &lt;<\/span>x&gt;/);
+assert.equal(highlight('INFO <x>'), highlighted, 'each line starts with fresh match positions');
 assert.deepEqual(filterLogLines(['a.b', 'acb', 'A+B', '[foo]'], '.'), ['a.b']);
 assert.deepEqual(filterLogLines(['a.b', 'acb', 'A+B', '[foo]'], 'a+b'), ['A+B']);
 assert.deepEqual(filterLogLines(['foo', '[foo]'], '[foo]'), ['[foo]']);
@@ -55,6 +59,7 @@ const context = vm.createContext({
 });
 vm.runInContext(source.slice(source.indexOf('async function refreshVisibleTab'), source.indexOf('function syncPollingVisibility')), context);
 context.startStatusPolling(); context.startLogPolling();
+assert.deepEqual(timers.map(timer => timer.ms), [5000], 'logs need no separate status timer');
 for (let t = 5000; t <= 30000; t += 5000) for (const timer of timers) if (t % timer.ms === 0) await timer.fn();
 assert.equal(logReads, 6, 'one log poll per five seconds, not two independent pollers');
 console.log('Single log polling source regression passed.');
@@ -69,7 +74,7 @@ const topologyContext = vm.createContext({
     topologyReads++;
     return { errno: 0, stdout: '[]' };
   },
-  async refreshOverviewStatus() {}, renderTopology() {},
+  async refreshOverviewStatus() { return true; }, renderTopology() {},
 });
 vm.runInContext(source.slice(source.indexOf('function loadTopology('), source.indexOf('function parseOverviewSnapshot')), topologyContext);
 vm.runInContext(source.slice(source.indexOf('async function refreshVisibleTab'), source.indexOf('function startStatusPolling')), topologyContext);
@@ -83,4 +88,11 @@ await tick();
 assert.equal(topologyReads, 1, 'Topology polling resumes once the core is running');
 await topologyContext.refreshVisibleTab();
 assert.equal(topologyReads, 1, 'Unchanged running topology retains its 60-second interval');
+topologyContext.state.lastTopologyAt = 0;
+topologyContext.refreshOverviewStatus = async () => false;
+await topologyContext.refreshVisibleTab();
+assert.equal(topologyReads, 1, 'a failed overview cannot load a stale connected topology');
+topologyContext.state.activeTab = 'tab-settings';
+await topologyContext.loadTopology();
+assert.equal(topologyReads, 1, 'switching away suppresses deferred topology queries');
 console.log('Stopped-core topology polling regression passed.');

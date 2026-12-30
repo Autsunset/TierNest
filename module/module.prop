@@ -1,7 +1,7 @@
 id=tiernest
 name=TierNest Core
-version=1.1.2-et2.7.2
-versionCode=101002
+version=1.1.3-et2.7.2
+versionCode=101003
 author=TierNest Contributors
 description=[状态] 待启动 | WebUI | 自动恢复
 webuiIcon=webroot/icon.png

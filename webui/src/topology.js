@@ -5,6 +5,15 @@ const ipKey = (value) => text(value).split('/')[0];
 const hops = (value) => value !== null && value !== undefined && text(value) !== '' && Number.isInteger(Number(value)) && Number(value) >= 0 ? Number(value) : null;
 const identity = (hostname, ipv4, peerId = '') => `route-${encodeURIComponent(JSON.stringify([text(peerId), hostname, ipv4]))}`;
 const kindOf = (node) => node.isLocal ? 'local' : node.proxyCidrs ? 'gateway' : !node.ipv4 || /^PublicServer[_-]/i.test(node.hostname) ? 'public' : 'peer';
+const rowTop = index => 16 + index * 88;
+const treeHeight = rows => Math.max(220, rowTop(rows));
+const ROWS_PER_PAGE = 16;
+
+function appendToGroup(groups, key, node) {
+  const siblings = groups.get(key);
+  if (siblings) siblings.push(node);
+  else groups.set(key, [node]);
+}
 
 export function buildTopologyGraph(rawRoutes, filter = 'all') {
   const records = new Map();
@@ -15,6 +24,8 @@ export function buildTopologyGraph(rawRoutes, filter = 'all') {
     if (!hostname) continue;
     const node = {
       id: identity(hostname, ipv4, item.peer_id ?? item.peerId), hostname, ipv4,
+      peerId: text(item.peer_id ?? item.peerId),
+      nextHopPeerId: text(item.next_hop_peer_id ?? item.nextHopPeerId),
       proxyCidrs: Array.isArray(item.proxy_cidrs ?? item.proxyCidrs) ? (item.proxy_cidrs ?? item.proxyCidrs).join(', ') : text(item.proxy_cidrs ?? item.proxyCidrs),
       nextHopHostname: text(item.next_hop_hostname ?? item.nextHopHostname),
       nextHopIpv4: text(item.next_hop_ipv4 ?? item.nextHopIpv4),
@@ -38,13 +49,15 @@ export function buildTopologyGraph(rawRoutes, filter = 'all') {
     parentId: null, connectionType: 'unknown_hop', warning: '本轮路由数据缺少 Local 记录',
   };
   source.connectionType = localNode ? 'local' : 'unknown_hop';
-  const all = new Map(reportedNodes.map(n => [n.id, n]));
+  const all = records;
   all.set(source.id, source);
   const names = new Map();
   const addresses = new Map();
+  const peerIds = new Map();
   for (const n of reportedNodes) {
-    names.set(n.hostname, [...(names.get(n.hostname) || []), n]);
-    if (n.ipv4) addresses.set(ipKey(n.ipv4), [...(addresses.get(ipKey(n.ipv4)) || []), n]);
+    appendToGroup(names, n.hostname, n);
+    if (n.ipv4) appendToGroup(addresses, ipKey(n.ipv4), n);
+    if (n.peerId) appendToGroup(peerIds, n.peerId, n);
   }
   const isDirect = n => n.pathLength === 1 && (!n.nextHopHostname || /^DIRECT$/i.test(n.nextHopHostname) || n.nextHopHostname === n.hostname)
     || n.pathLength === null && /^DIRECT$/i.test(n.nextHopHostname);
@@ -72,14 +85,26 @@ export function buildTopologyGraph(rawRoutes, filter = 'all') {
       unresolved(node, '跳数与下一跳信息不一致');
       continue;
     }
-    let matches = names.get(nextName) || [];
-    if (matches.length > 1 && nextIp) matches = matches.filter(n => ipKey(n.ipv4) === ipKey(nextIp));
-    if (!nextName && nextIp && !/^(Local|DIRECT)$/i.test(nextIp)) matches = addresses.get(ipKey(nextIp)) || [];
-    if (matches.length > 1 || ((names.get(nextName)?.length || 0) > 1 && !matches.length)) {
-      unresolved(node, '存在同名下一跳，无法唯一确定连接');
+    const named = names.get(nextName);
+    let matches;
+    if (node.nextHopPeerId) {
+      matches = peerIds.get(node.nextHopPeerId);
+      if (!matches || matches.length !== 1) {
+        unresolved(node, '下一跳 ID 未上报或无法唯一识别');
+        continue;
+      }
+    } else if (named?.length > 1 && nextIp) {
+      matches = addresses.get(ipKey(nextIp))?.filter(n => n.hostname === nextName);
+    } else if (!nextName && nextIp && !/^(Local|DIRECT)$/i.test(nextIp)) {
+      matches = addresses.get(ipKey(nextIp));
+    } else {
+      matches = named;
+    }
+    if (matches?.length > 1 || (named?.length > 1 && !matches?.length)) {
+      unresolved(node, '存在重复的下一跳信息，无法唯一确定连接');
       continue;
     }
-    let parent = matches[0];
+    let parent = matches?.[0];
     if (parent === node || parent === localNode || parent && !isDirect(parent)) {
       unresolved(node, '下一跳不是已确认的一跳邻居，可能存在冲突或环路');
       continue;
@@ -114,6 +139,7 @@ export function buildTopologyGraph(rawRoutes, filter = 'all') {
     else node.connectionPath = `${source.hostname} → … → ${node.hostname}（路径待确认）`;
   }
   for (const parent of reportedNodes) {
+    if (!parent.proxyCidrs) continue;
     for (const cidr of new Set(parent.proxyCidrs.split(/[\s,]+/).filter(Boolean))) {
       const id = `subnet-${parent.id}-${encodeURIComponent(cidr)}`;
       all.set(id, {
@@ -131,11 +157,13 @@ export function buildTopologyGraph(rawRoutes, filter = 'all') {
     if (!node.parentId) continue;
     let parent = all.get(node.parentId);
     const hidden = [];
-    const visited = new Set([node.id]);
-    while (parent && !visibleIds.has(parent.id) && !visited.has(parent.id)) {
-      visited.add(parent.id); hidden.push(parent.hostname); parent = all.get(parent.parentId);
+    // Only public, first-hop neighbours (or their stand-ins) are folded.
+    // Their parent is always the visible local source.
+    if (parent && !visibleIds.has(parent.id)) {
+      hidden.push(parent.hostname);
+      parent = all.get(parent.parentId);
     }
-    if (!parent || visited.has(parent.id)) continue;
+    if (!parent || !visibleIds.has(parent.id) || parent === node) continue;
     node.displayParentId = parent.id;
     const folded = hidden.length > 0;
     edges.push({
@@ -150,7 +178,7 @@ export function buildTopologyGraph(rawRoutes, filter = 'all') {
   // A compact vertical tree: dedicated branch gutters, no overlapping node cards,
   // and no tiny text from shrinking a wide graph to a phone screen.
   const children = new Map();
-  for (const n of visible) if (n.displayParentId) children.set(n.displayParentId, [...(children.get(n.displayParentId) || []), n]);
+  for (const n of visible) if (n.displayParentId) appendToGroup(children, n.displayParentId, n);
   const rank = { public: 0, gateway: 1, peer: 2, subnet: 3, unknown: 4 };
   for (const group of children.values()) group.sort((a, b) => (rank[a.kind] ?? 0) - (rank[b.kind] ?? 0) || a.id.localeCompare(b.id));
   const nodes = [];
@@ -158,7 +186,7 @@ export function buildTopologyGraph(rawRoutes, filter = 'all') {
   const walk = (node, depth) => {
     if (walked.has(node.id)) return;
     walked.add(node.id);
-    node.depth = depth; node.x = 16 + depth * 26; node.y = 16 + nodes.length * 88;
+    node.depth = depth; node.x = 16 + depth * 26; node.y = rowTop(nodes.length);
     node.width = 368 - depth * 26; node.height = 72;
     nodes.push(node);
     for (const child of children.get(node.id) || []) walk(child, depth + 1);
@@ -167,6 +195,31 @@ export function buildTopologyGraph(rawRoutes, filter = 'all') {
   for (const node of visible) if (!walked.has(node.id)) walk(node, 0);
   return {
     nodes, edges, localNode, virtualNodes: reportedNodes.filter(n => n.kind !== 'public'),
-    reportedCount: reportedNodes.length, width: 400, height: Math.max(220, nodes.length * 88 + 16),
+    reportedCount: reportedNodes.length, width: 400, height: treeHeight(nodes.length),
+  };
+}
+
+// The tree is in depth-first order. Only the first row's ancestors can be
+// outside the page, so keep that path visible without duplicating its siblings.
+export function topologyPage(graph, requestedPage) {
+  const pageCount = Math.max(1, Math.ceil(graph.nodes.length / ROWS_PER_PAGE));
+  if (pageCount === 1) return { ...graph, page: 0, pageCount };
+  const page = Math.min(pageCount - 1, Math.max(0, requestedPage));
+  const start = page * ROWS_PER_PAGE;
+  const rows = graph.nodes.slice(start, start + ROWS_PER_PAGE);
+  let parentId = rows[0].displayParentId;
+  for (let index = start - 1; parentId && index >= 0; index--) {
+    const candidate = graph.nodes[index];
+    if (candidate.id !== parentId) continue;
+    rows.unshift(candidate);
+    parentId = candidate.displayParentId;
+  }
+  const visible = new Set(rows.map(row => row.id));
+  return {
+    ...graph, page, pageCount,
+    nodes: rows.map((node, index) => ({ ...node, y: rowTop(index) })),
+    height: treeHeight(rows.length),
+    edges: graph.edges.filter(edge => visible.has(edge.to)),
+    virtualNodes: graph.virtualNodes.filter(node => visible.has(node.id)),
   };
 }

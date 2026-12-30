@@ -8,6 +8,7 @@ import android.net.VpnService
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -35,7 +36,7 @@ class MainActivity : ComponentActivity() {
         model.onStoragePermissionResult(granted)
     }
     private fun requestConnection() {
-        if (model.prefs.value.requested) { model.connect(); return }
+        if (model.prefs.value.requested) return
         if (!model.canConnect()) return
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             pendingStart = true
@@ -52,7 +53,10 @@ class MainActivity : ComponentActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        // On API 26–28 the default navigation scrim follows the system even
+        // when the user explicitly chooses a different app appearance.
+        enableEdgeToEdge(navigationBarStyle = SystemBarStyle.auto(
+            android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT))
         setContent {
             val prefs by model.prefs.collectAsStateWithLifecycle()
             val storagePermissionNeeded by model.storagePermissionNeeded.collectAsStateWithLifecycle()

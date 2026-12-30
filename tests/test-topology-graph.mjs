@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { buildTopologyGraph } from '../webui/src/topology.js';
+import { buildTopologyGraph, topologyPage } from '../webui/src/topology.js';
 const local = { hostname: 'local', ipv4: '10.0.0.1/24', path_len: 0, next_hop_hostname: 'Local' };
 const peer = (hostname, ipv4 = '', extra = {}) => ({ hostname, ipv4, path_len: 1, next_hop_hostname: 'DIRECT', ...extra });
 const find = (g, name) => g.nodes.find(n => n.hostname === name);
@@ -54,6 +54,16 @@ const dup = buildTopologyGraph(duplicates);
 assert.equal(find(dup,'remote').parentId, dup.nodes.find(n => n.ipv4 === '10.0.0.2').id);
 const ambiguous = buildTopologyGraph(duplicates.map(n => n.hostname === 'remote' ? {...n, next_hop_ipv4:''} : n));
 assert.equal(find(ambiguous,'remote').parentId, 'paths-unresolved');
+const byId = buildTopologyGraph([local, peer('same', '10.0.0.2', {peer_id: 2}),
+  peer('same', '10.0.0.3', {peer_id: 3}), peer('remote', '10.0.0.4', {
+    path_len: 2, next_hop_hostname: 'same', next_hop_ipv4: '10.0.0.2/24', next_hop_peer_id: 3,
+  })]);
+assert.equal(find(byId,'remote').parentId, byId.nodes.find(n => n.ipv4 === '10.0.0.3').id);
+const repeatedId = buildTopologyGraph([local, peer('first', '10.0.0.2', {peer_id: 2}),
+  peer('second', '10.0.0.3', {peer_id: 2}), peer('remote', '10.0.0.4', {
+    path_len: 2, next_hop_hostname: 'first', next_hop_peer_id: 2,
+  })]);
+assert.equal(find(repeatedId,'remote').parentId,'paths-unresolved');
 const byIp = buildTopologyGraph([local, peer('gateway','10.0.0.2/24'), peer('remote','10.0.0.3',{path_len:2,next_hop_hostname:'',next_hop_ipv4:'10.0.0.2'})]);
 assert(edge(byIp,'gateway','remote'));
 
@@ -83,6 +93,30 @@ assert.deepEqual(layout(buildTopologyGraph(routes)),layout(buildTopologyGraph([.
 const many = buildTopologyGraph([local,...Array.from({length:80},(_,i)=>peer(`peer-${i}`,`10.0.0.${i+2}`,{proxy_cidrs:`172.16.${i}.0/24`}))]);
 assert.equal(many.nodes.filter(n=>n.kind==='subnet').length,80);
 assert.equal(many.edges.length,many.nodes.length-1);
+// Paging must retain ancestors, including the owner of a subnet on a page
+// boundary. All rows remain reachable without changing the full tree layout.
+const fullLayout = layout(many);
+const seen = new Set();
+const first = topologyPage(many, -1);
+assert.equal(first.page, 0);
+assert(first.pageCount > 1);
+for (let page = 0; page < first.pageCount; page++) {
+  const part = topologyPage(many, page);
+  const positions = new Map(part.nodes.map(n => [n.id, n.y]));
+  assert.equal(part.nodes[0].id, many.localNode.id);
+  assert.equal(part.edges.length, part.nodes.length - 1);
+  for (const edge of part.edges) assert(positions.get(edge.from) < positions.get(edge.to));
+  for (const node of part.virtualNodes) assert(positions.has(node.id));
+  for (const node of part.nodes) {
+    assert(node.y + node.height <= part.height);
+    seen.add(node.id);
+  }
+}
+assert.deepEqual([...seen], many.nodes.map(n => n.id));
+assert.deepEqual(layout(many), fullLayout);
+assert.equal(topologyPage(many, 999).page, first.pageCount - 1);
+assert.equal(topologyPage(g, 12).pageCount, 1);
+assert.equal(topologyPage(buildTopologyGraph([]), 3).nodes.length, 0);
 for (const graph of [g,folded,missing,noLocal,cycle,many]) {
   const ids = new Set(graph.nodes.map(n=>n.id));
   assert.equal(ids.size,graph.nodes.length);

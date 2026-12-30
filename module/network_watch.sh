@@ -117,9 +117,11 @@ write_snapshot() {
         configured_dev=$(get_toml_string dev_name 2>/dev/null)
         [ -n "$configured_dev" ] || configured_dev=auto-tunX
         echo "config_dev_name=$configured_dev"
-        echo "config_enable_kcp_proxy=$(get_toml_bool enable_kcp_proxy false)"
-        echo "config_use_smoltcp=$(get_toml_bool use_smoltcp false)"
-        echo "tcp_compatibility=$(tcp_compatibility_state)"
+        snapshot_kcp=$(get_toml_bool enable_kcp_proxy false)
+        snapshot_smoltcp=$(get_toml_bool use_smoltcp false)
+        echo "config_enable_kcp_proxy=$snapshot_kcp"
+        echo "config_use_smoltcp=$snapshot_smoltcp"
+        echo "tcp_compatibility=$(tcp_compatibility_state "$snapshot_kcp" "$snapshot_smoltcp")"
         echo "route_table=$ROUTE_TABLE"
         echo "underlay=$(underlay_signature)"
         echo "rpc_state=$(easytier_rpc_state)"

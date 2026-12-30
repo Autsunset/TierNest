@@ -63,4 +63,30 @@ if grep -q 'must-not-leak' <<<"$output"; then
   echo 'metrics leaked secret' >&2
   exit 1
 fi
+
+# Process names may contain spaces and ')'. Long uptimes must not turn
+# aggregate tick counts into scientific notation in the next sample.
+PROC_ROOT="$TMP/proc"
+mkdir -p "$PROC_ROOT/42/fd"
+core_pid() { echo 42; }
+touch "$PROC_ROOT/42/fd/"{0,1,2,19}
+printf 'VmSize:\t123456 kB\nVmRSS:\t4300 kB\nThreads:\t7\n' > "$PROC_ROOT/42/status"
+echo '42 (sample ) process) S 1 2 3 4 5 6 7 8 9 10 200 20 0' > "$PROC_ROOT/42/stat"
+printf 'cpu  3000000000 0 100 0\ncpu0  0\ncpu1  0\nintr 123\n' > "$PROC_ROOT/stat"
+echo '42 200 3000000000' > "$CPU_SAMPLE_FILE"
+rm "$NETWORK_LOG"
+printf '1234567' > "$HOTSPOT_LOG"
+output=$(print_metrics)
+grep -q '^rss_kb=4300$' <<<"$output"
+grep -q '^vm_kb=123456$' <<<"$output"
+grep -q '^threads=7$' <<<"$output"
+grep -q '^fd_count=4$' <<<"$output"
+grep -q '^cpu_percent=40.0$' <<<"$output"
+grep -q '^42 220 3000000100$' "$CPU_SAMPLE_FILE"
+grep -q '^network_log_bytes=0$' <<<"$output"
+grep -q '^hotspot_log_bytes=7$' <<<"$output"
+grep -q '^log_total_bytes=19$' <<<"$output"
+echo 'other invalid sample' > "$CPU_SAMPLE_FILE"
+output=$(print_metrics)
+grep -q '^cpu_percent=0.0$' <<<"$output"
 echo 'Metrics test passed.'

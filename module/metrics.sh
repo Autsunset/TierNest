@@ -37,49 +37,63 @@ print_metrics() {
     fd_count=0
     runtime_seconds=0
 
-    if [ -n "$pid" ] && [ -r "/proc/$pid/status" ] && [ -r "/proc/$pid/stat" ]; then
-        rss_kb=$(awk '/^VmRSS:/ {print $2; exit}' "/proc/$pid/status" 2>/dev/null)
-        vm_kb=$(awk '/^VmSize:/ {print $2; exit}' "/proc/$pid/status" 2>/dev/null)
-        threads=$(awk '/^Threads:/ {print $2; exit}' "/proc/$pid/status" 2>/dev/null)
-        fd_count=$(ls -1 "/proc/$pid/fd" 2>/dev/null | wc -l)
-        for value_name in rss_kb vm_kb threads fd_count; do
-            eval value=\$$value_name
-            case "$value" in *[!0-9]*|'') eval "$value_name=0";; esac
-        done
+    if [ -n "$pid" ] && [ -r "$PROC_ROOT/$pid/status" ] && [ -r "$PROC_ROOT/$pid/stat" ]; then
+        # The same status file contains all three values. Use shell builtins so
+        # a visible dashboard doesn't start three awk processes per sample.
+        while read -r metric_name metric_value metric_unit; do
+            case "$metric_value" in *[!0-9]*|'') continue;; esac
+            case "$metric_name" in
+                VmRSS:) rss_kb=$metric_value ;;
+                VmSize:) vm_kb=$metric_value ;;
+                Threads:) threads=$metric_value ;;
+            esac
+        done 2>/dev/null < "$PROC_ROOT/$pid/status" || :
+        set -- "$PROC_ROOT/$pid/fd/"[0-9]*
+        case "$1" in */[0-9]*) fd_count=$# ;; esac
 
         started_at=0
-        [ -r "$CORE_STARTED_AT_FILE" ] && started_at=$(cat "$CORE_STARTED_AT_FILE" 2>/dev/null)
+        if [ -r "$CORE_STARTED_AT_FILE" ]; then
+            IFS= read -r started_at < "$CORE_STARTED_AT_FILE" || :
+        fi
         case "$started_at" in *[!0-9]*|'') started_at=0;; esac
         if [ "$started_at" -gt 0 ] && [ "$now_epoch" -ge "$started_at" ]; then
             runtime_seconds=$((now_epoch - started_at))
         fi
 
-        proc_ticks=$(awk '{print $14 + $15}' "/proc/$pid/stat" 2>/dev/null)
-        total_ticks=$(awk '/^cpu / {sum=0; for(i=2;i<=NF;i++) sum+=$i; print sum; exit}' /proc/stat 2>/dev/null)
-        cpu_count=$(grep -c '^processor[[:space:]]*:' /proc/cpuinfo 2>/dev/null || true)
-        case "$proc_ticks" in *[!0-9]*|'') proc_ticks=0;; esac
-        case "$total_ticks" in *[!0-9]*|'') total_ticks=0;; esac
-        case "$cpu_count" in *[!0-9]*|'') cpu_count=1;; esac
-        [ "$cpu_count" -gt 0 ] || cpu_count=1
-
-        if [ -r "$CPU_SAMPLE_FILE" ]; then
-            read old_pid old_proc old_total < "$CPU_SAMPLE_FILE"
-            case "$old_proc" in *[!0-9]*|'') old_proc=0;; esac
-            case "$old_total" in *[!0-9]*|'') old_total=0;; esac
-            if [ "$old_pid" = "$pid" ] && [ "$total_ticks" -gt "$old_total" ] && [ "$proc_ticks" -ge "$old_proc" ]; then
-                cpu_percent=$(awk -v dp="$((proc_ticks - old_proc))" -v dt="$((total_ticks - old_total))" -v n="$cpu_count" 'BEGIN { if (dt > 0) printf "%.1f", (dp / dt) * 100 * n; else print "0.0" }')
-            fi
+        # Read process ticks, total ticks and the online CPU count in one pass.
+        # The process name in /proc/PID/stat can itself contain spaces or ')'.
+        # Decimal output avoids scientific notation on long-running devices.
+        cpu_sample=$(awk -v pid="$pid" -v previous="$CPU_SAMPLE_FILE" '
+            FILENAME == ARGV[1] {
+                sub(/^.*\) /, "")
+                proc = $12 + $13
+                next
+            }
+            $1 == "cpu" { for (i = 2; i <= NF; i++) total += $i; next }
+            /^cpu[0-9]+ / { cpus++; next }
+            { exit }
+            END {
+                if ((getline < previous) > 0 && $1 == pid && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ &&
+                    proc >= $2 && total > $3) {
+                    percent = (proc - $2) / (total - $3) * 100 * (cpus ? cpus : 1)
+                }
+                printf "%.0f %.0f %.1f\n", proc, total, percent
+            }' "$PROC_ROOT/$pid/stat" "$PROC_ROOT/stat" 2>/dev/null) || cpu_sample=""
+        if [ -n "$cpu_sample" ]; then
+            read -r proc_ticks total_ticks cpu_percent <<EOF
+$cpu_sample
+EOF
+            printf '%s %s %s\n' "$pid" "$proc_ticks" "$total_ticks" > "$CPU_SAMPLE_FILE"
         fi
-        printf '%s %s %s\n' "$pid" "$proc_ticks" "$total_ticks" > "$CPU_SAMPLE_FILE"
-    else
+    elif [ -f "$CPU_SAMPLE_FILE" ]; then
         rm -f "$CPU_SAMPLE_FILE" 2>/dev/null
     fi
 
     rx_bytes=0
     tx_bytes=0
     if [ -n "$dev" ] && [ -r "/sys/class/net/$dev/statistics/rx_bytes" ]; then
-        rx_bytes=$(cat "/sys/class/net/$dev/statistics/rx_bytes" 2>/dev/null)
-        tx_bytes=$(cat "/sys/class/net/$dev/statistics/tx_bytes" 2>/dev/null)
+        read -r rx_bytes 2>/dev/null < "/sys/class/net/$dev/statistics/rx_bytes" || rx_bytes=0
+        read -r tx_bytes 2>/dev/null < "/sys/class/net/$dev/statistics/tx_bytes" || tx_bytes=0
     fi
     case "$rx_bytes" in *[!0-9]*|'') rx_bytes=0;; esac
     case "$tx_bytes" in *[!0-9]*|'') tx_bytes=0;; esac
@@ -89,16 +103,26 @@ print_metrics() {
     network_log_bytes=0
     transport_log_bytes=0
     hotspot_log_bytes=0
-    [ -f "$MODULE_LOG" ] && module_log_bytes=$(wc -c < "$MODULE_LOG" 2>/dev/null)
-    [ -f "$CORE_LOG" ] && core_log_bytes=$(wc -c < "$CORE_LOG" 2>/dev/null)
-    [ -f "$NETWORK_LOG" ] && network_log_bytes=$(wc -c < "$NETWORK_LOG" 2>/dev/null)
-    [ -f "$TRANSPORT_LOG" ] && transport_log_bytes=$(wc -c < "$TRANSPORT_LOG" 2>/dev/null)
-    [ -f "$HOTSPOT_LOG" ] && hotspot_log_bytes=$(wc -c < "$HOTSPOT_LOG" 2>/dev/null)
-    case "$module_log_bytes" in *[!0-9]*|'') module_log_bytes=0;; esac
-    case "$core_log_bytes" in *[!0-9]*|'') core_log_bytes=0;; esac
-    case "$network_log_bytes" in *[!0-9]*|'') network_log_bytes=0;; esac
-    case "$transport_log_bytes" in *[!0-9]*|'') transport_log_bytes=0;; esac
-    case "$hotspot_log_bytes" in *[!0-9]*|'') hotspot_log_bytes=0;; esac
+    # One wc invocation, even with every optional log present. Match paths
+    # rather than positions: a log may rotate between the check and wc.
+    set --
+    for metric_log in "$MODULE_LOG" "$CORE_LOG" "$NETWORK_LOG" "$TRANSPORT_LOG" "$HOTSPOT_LOG"; do
+        if [ -f "$metric_log" ]; then set -- "$@" "$metric_log"; fi
+    done
+    if [ "$#" -gt 0 ]; then
+        while read -r log_bytes log_path; do
+            case "$log_bytes" in *[!0-9]*|'') continue;; esac
+            case "$log_path" in
+                "$MODULE_LOG") module_log_bytes=$log_bytes ;;
+                "$CORE_LOG") core_log_bytes=$log_bytes ;;
+                "$NETWORK_LOG") network_log_bytes=$log_bytes ;;
+                "$TRANSPORT_LOG") transport_log_bytes=$log_bytes ;;
+                "$HOTSPOT_LOG") hotspot_log_bytes=$log_bytes ;;
+            esac
+        done <<EOF
+$(wc -c "$@" 2>/dev/null || :)
+EOF
+    fi
     log_total_bytes=$((module_log_bytes + core_log_bytes + network_log_bytes + transport_log_bytes + hotspot_log_bytes))
 
     module_kb=$(module_size_kb_cached "$now_epoch")
@@ -130,11 +154,11 @@ print_metrics() {
     echo "hotspot_log_bytes=$hotspot_log_bytes"
     echo "log_total_bytes=$log_total_bytes"
     echo "module_size_bytes=$((module_kb * 1024))"
-    echo "vpn_restart_count=$(read_counter "$VPN_RESTART_COUNT_FILE")"
-    echo "underlay_restart_count=$(read_counter "$UNDERLAY_RESTART_COUNT_FILE")"
-    echo "rpc_restart_count=$(read_counter "$RPC_RESTART_COUNT_FILE")"
-    echo "health_restart_count=$(read_counter "$HEALTH_RESTART_COUNT_FILE")"
-    echo "route_sync_count=$(read_counter "$ROUTE_SYNC_COUNT_FILE")"
+    read_counter "$VPN_RESTART_COUNT_FILE" vpn_restart_count=
+    read_counter "$UNDERLAY_RESTART_COUNT_FILE" underlay_restart_count=
+    read_counter "$RPC_RESTART_COUNT_FILE" rpc_restart_count=
+    read_counter "$HEALTH_RESTART_COUNT_FILE" health_restart_count=
+    read_counter "$ROUTE_SYNC_COUNT_FILE" route_sync_count=
     echo "route_count=$route_count"
     echo "route_strategy=$(route_strategy_effective)"
     echo "route_mode_active=$(route_mode_active)"
@@ -149,16 +173,8 @@ print_metrics() {
     echo "hotspot_access_enabled=$hotspot_access_enabled"
     echo "hotspot_access_active=$hotspot_access_active"
     echo "hotspot_access_target_count=$hotspot_access_target_count"
-    echo "hotspot_access_reapply_count=$(read_counter "$HOTSPOT_ACCESS_REAPPLY_COUNT_FILE")"
-    local_override_count=$(grep -c . "$LOCAL_ROUTE_OVERRIDES_FILE" 2>/dev/null || true)
-    case "$local_override_count" in *[!0-9]*|'') local_override_count=0;; esac
-    echo "local_route_override_count=$local_override_count"
-    android_route_count=$(grep -c . "$ANDROID_ROUTE_SPECS_FILE" 2>/dev/null || true)
-    case "$android_route_count" in *[!0-9]*|'') android_route_count=0;; esac
-    android_table_count=$(grep -c . "$ANDROID_ROUTE_TABLES_FILE" 2>/dev/null || true)
-    case "$android_table_count" in *[!0-9]*|'') android_table_count=0;; esac
-    echo "android_app_route_count=$android_route_count"
-    echo "android_app_table_count=$android_table_count"
+    read_counter "$HOTSPOT_ACCESS_REAPPLY_COUNT_FILE" hotspot_access_reapply_count=
+    print_route_counts
     echo "last_vpn_change_epoch=$last_vpn_change_epoch"
     echo "last_vpn_before=$last_vpn_before"
     echo "last_vpn_after=$last_vpn_after"
@@ -171,13 +187,10 @@ print_metrics() {
     fi
     case "$last_recovery_epoch" in *[!0-9]*|'') last_recovery_epoch=0;; esac
     case "$last_recovery_duration" in *[!0-9]*|'') last_recovery_duration=0;; esac
-    endpoint_count=$(grep -c '^active ' "$TRANSPORT_ENDPOINTS_FILE" 2>/dev/null || true)
-    case "$endpoint_count" in *[!0-9]*|'') endpoint_count=0;; esac
     echo "last_recovery_epoch=$last_recovery_epoch"
     echo "last_recovery_reason=${last_recovery_reason:-none}"
     echo "last_recovery_status=${last_recovery_status:-none}"
     echo "last_recovery_duration=$last_recovery_duration"
-    echo "transport_endpoint_count=$endpoint_count"
     echo "live_transport_endpoint_count=$(overview_sample endpoints)"
     echo "underlay=$(overview_sample underlay)"
     echo "rpc_state=$(overview_sample rpc)"

@@ -29,7 +29,7 @@ object TopologyBuilder {
         val warnings = linkedSetOf<String>()
         val remotes = peers.filter { it !== local }.mapIndexed { index, peer ->
             val base = if (peer.id.isNotBlank()) "id:${peer.id}" else "peer:${peer.ipv4}:${peer.name}"
-            val key = if (base in nodes) "$base:$index" else base
+            val key = if (base in nodes) "duplicate:$index:$base" else base
             TopologyNode(key, peer.name, peer.ipv4, peer).also { nodes[key] = it }
         }
         val byId by lazy { remotes.uniqueIndex { it.id } }
@@ -41,14 +41,17 @@ object TopologyBuilder {
                 edges[node.key] = TopologyEdge(root.key, node.key, false, "直连")
                 continue
             }
+            val hopId = peer.nextHopId.takeUnless { it.isBlank() || it == "-" }
+            val hopAddress = if (hopId == null && validAddress(peer.nextHopIpv4)) peer.nextHopIpv4.substringBefore('/') else null
+            val hopName = peer.nextHop.takeUnless { it in ignoredHopNames }
             var parent = when {
-                peer.nextHopId.isNotBlank() -> byId[peer.nextHopId]
-                validAddress(peer.nextHopIpv4) -> byAddress[peer.nextHopIpv4.substringBefore('/')]
-                peer.nextHop !in ignoredHopNames -> byName[peer.nextHop]
+                hopId != null -> byId[hopId]
+                hopAddress != null -> byAddress[hopAddress]
+                hopName != null -> byName[hopName]
                 else -> null
             }?.takeUnless { it === node }
             if (parent == null && peer.hops != null && peer.hops > 1) {
-                val identity = peer.nextHopId.ifBlank { peer.nextHopIpv4.ifBlank { peer.nextHop } }
+                val identity = hopId ?: hopAddress ?: hopName.orEmpty()
                 val key = "unknown:${identity.ifBlank { node.key }}"
                 parent = nodes[key] ?: TopologyNode(key, "未确认的下一跳", identity, placeholder = true).also {
                     nodes[key] = it

@@ -9,6 +9,7 @@ import com.tiernest.app.service.HomeDetector
 import com.tiernest.app.engine.NativeVpn
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -18,11 +19,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private val app = application as TierNestApp
     val dashboard = app.dashboard
     val prefs = MutableStateFlow(app.store.load())
-    val config = MutableStateFlow(app.store.readConfig())
-    val editor = MutableStateFlow(ConfigDraft.load(config.value))
+    val editor = MutableStateFlow<ConfigDraft?>(null)
     val editorError = MutableStateFlow("")
     val homeError = MutableStateFlow("")
-    val deviceName = MutableStateFlow(DeviceName.current(app))
+    val deviceName = flow { emit(withContext(Dispatchers.IO) { DeviceName.current(app) }) }
     val diagnosticLogging = app.diagnostics.enabled
     val diagnosticStorageError = app.diagnostics.storageError
 
@@ -46,17 +46,23 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private val writes = Mutex()
     private val preferenceWrites = Mutex()
     private var preferenceRevision = 0L
-    init { viewModelScope.launch { app.store.requested.collect { requested -> prefs.update { it.copy(requested = requested) } } } }
+    private var tabChange: Job? = null
+    init {
+        viewModelScope.launch { app.store.requested.collect { requested -> prefs.update { it.copy(requested = requested) } } }
+        reloadConfig()
+    }
 
     fun reloadPreferences() { prefs.update { it.copy(requested = app.store.load().requested) } }
     fun refreshConnection() {
-        deviceName.value = DeviceName.current(app)
         ConnectionService.refreshFromUserAction(app)
         reloadPreferences()
     }
     fun preference(change: (Preferences) -> Preferences) {
+        val current = prefs.value
+        val updated = change(current)
+        if (updated == current) return
         val revision = ++preferenceRevision
-        prefs.value = change(prefs.value) // Immediate visual feedback; fsync stays off the UI thread.
+        prefs.value = updated // Immediate visual feedback; fsync stays off the UI thread.
         viewModelScope.launch {
             try {
                 // Acquire on the main dispatcher before dispatching IO so rapid
@@ -77,18 +83,16 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun connect() {
-        val requested = app.store.load().requested
-        if (busy.value && !requested) { message.value = "请等待当前操作完成"; return }
-        if (!requested && !canConnect()) return
-        ConnectionService.request(app, !requested)
+    fun stopConnection() {
+        ConnectionService.request(app, false)
         reloadPreferences()
     }
     fun canConnect(): Boolean = runCatching {
-            check(!busy.value) { "请等待当前操作完成" }
-            check(prefs.value.migrationReview.isEmpty()) { "请先在设置中检查导入配置" }
-            ConfigCodec.effective(config.value, app.store.load().connectionMode)
-        }.onFailure { message.value = it.message ?: "请先配置网络" }.isSuccess
+        check(!busy.value) { "请等待当前操作完成" }
+        check(prefs.value.migrationReview.isEmpty()) { "请先在设置中检查导入配置" }
+        val saved = checkNotNull(editor.value?.saved) { "请先读取组网配置" }
+        saved.problem(app.store.load().connectionMode)?.let { error(it) }
+    }.onFailure { message.value = it.message ?: "请先配置网络" }.isSuccess
     fun startConnection() {
         if (!app.store.load().requested && canConnect()) ConnectionService.request(app, true)
         reloadPreferences()
@@ -100,10 +104,15 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         message.value = "已选择${mode.label}，点击连接后生效"
     }
 
-    private suspend fun validateConfiguration(text: String) {
+    private suspend fun validateConfiguration(text: String): ConfigSnapshot {
         val mode = app.store.load().connectionMode
-        if (mode == ConnectionMode.ROOT) app.engine.validate(text)
-        else withContext(Dispatchers.IO) { NativeVpn.validate(ConfigCodec.effective(text, mode, DeviceName.current(app))) }
+        val form = if (mode == ConnectionMode.ROOT) app.engine.validate(text)
+        else withContext(Dispatchers.IO) {
+            val prepared = ConfigCodec.prepare(text, mode, DeviceName.current(app))
+            NativeVpn.validate(prepared.text)
+            prepared.form
+        }
+        return ConfigSnapshot(text, form)
     }
 
     private suspend fun backupConfiguration(text: String): String =
@@ -144,53 +153,72 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         else message.value = "未允许文件访问，未创建备份，原配置保留；可在系统设置授权后重试"
     }
 
-    fun editForm(change: (NetworkForm) -> NetworkForm) { editor.update { it.edit(change) }; editorError.value = "" }
-    fun editSource(text: String) { editor.update { it.editText(text) }; editorError.value = "" }
+    fun editForm(change: (NetworkForm) -> NetworkForm) { editor.update { it?.edit(change) }; editorError.value = "" }
+    fun editSource(text: String) { editor.update { it?.editText(text) }; editorError.value = "" }
     fun editEntry(group: String, old: String, replacement: String?, index: Int): Boolean = runCatching {
-        editor.update { it.editEntry(group, old, replacement, index) }; editorError.value = ""
+        editor.update { checkNotNull(it).editEntry(group, old, replacement, index) }; editorError.value = ""
     }.onFailure { editorError.value = it.message ?: "修改失败" }.isSuccess
     fun selectConfigTab(tab: ConfigTab) {
-        runCatching { editor.value.select(tab) }.onSuccess { editor.value = it; editorError.value = "" }
-            .onFailure { editorError.value = it.message ?: "无法切换配置视图" }
+        tabChange?.cancel()
+        val draft = editor.value ?: return
+        if (draft.tab == tab) return
+        tabChange = viewModelScope.launch {
+            try {
+                // Parsing and encoding a large source document can span several
+                // frames. A newer edit or save must win over a late conversion.
+                val convert = (tab == ConfigTab.SOURCE && draft.form != draft.documentForm) ||
+                    (draft.tab == ConfigTab.SOURCE && draft.documentForm == null)
+                val next = if (convert) withContext(Dispatchers.Default) { draft.select(tab) } else draft.select(tab)
+                if (editor.compareAndSet(draft, next)) editorError.value = ""
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (editor.value === draft) editorError.value = error.message ?: "无法切换配置视图"
+            }
+        }
     }
     fun reloadConfig() {
-        config.value = app.store.readConfig()
-        editor.value = ConfigDraft.load(config.value, editor.value.tab)
-        editorError.value = ""
+        val revision = editor.value?.revision
+        task {
+            val loaded = ConfigDraft.load(app.store.readConfig())
+            editor.update { draft ->
+                if (draft == null || revision == null) loaded
+                else draft.acknowledge(loaded.saved, revision)
+            }
+            editorError.value = ""
+        }
     }
-    fun importDraft(text: String) {
-        ConfigCodec.parse(text)
-        editor.value = ConfigDraft.load(text).copy(savedText = config.value, revision = editor.value.revision + 1)
+    fun importDraft(snapshot: ConfigSnapshot) {
+        editor.update { checkNotNull(it).withImport(snapshot) }
         editorError.value = ""; message.value = "已导入到草稿，保存后生效"
     }
     fun validateDraft() {
-        val snapshot = editor.value
+        val snapshot = editor.value ?: return
         task {
             try {
                 validateConfiguration(snapshot.payload())
-                if (editor.value.revision == snapshot.revision) {
+                if (editor.value?.revision == snapshot.revision) {
                     editorError.value = ""
                     message.value = "配置验证通过"
                 }
             } catch (error: Exception) {
-                if (editor.value.revision == snapshot.revision) editorError.value = error.message ?: "配置校验失败"
+                if (editor.value?.revision == snapshot.revision) editorError.value = error.message ?: "配置校验失败"
                 throw error
             }
         }
     }
     fun saveDraft(reconnect: Boolean = false) {
-        val snapshot = editor.value
+        val snapshot = editor.value ?: return
         task { save(snapshot, reconnect) }
     }
     private suspend fun save(snapshot: ConfigDraft, reconnect: Boolean) {
         try {
             val text = snapshot.payload()
-            validateConfiguration(text)
+            val validated = validateConfiguration(text)
             val old = app.store.readConfig()
             if (old != ConfigCodec.template && old != text) backupConfiguration(old)
             app.store.writeConfig(text)
-            config.value = text
-            editor.update { it.acknowledge(text, snapshot.revision) }
+            editor.update { it?.acknowledge(validated, snapshot.revision) }
             editorError.value = ""
             message.value = "配置已保存${if (app.store.load().requested) "，重新连接后生效" else ""}"
             if (reconnect) withContext(Dispatchers.Main) {
@@ -200,7 +228,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         } catch (error: Exception) {
-            if (editor.value.revision == snapshot.revision) editorError.value = error.message ?: "保存失败"
+            if (editor.value?.revision == snapshot.revision) editorError.value = error.message ?: "保存失败"
             throw error
         }
     }
@@ -222,12 +250,13 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     fun importModule() = task {
         check(app.store.load().connectionMode == ConnectionMode.ROOT) { "读取模块配置需要先选择 Root 模式" }
         check(!app.store.load().requested) { "请先断开 App 连接" }
+        val revision = editor.value?.revision
         val backup = app.engine.importModule()
         val source = File(app.engine.stage, "import")
         val file = File(source, "config/config.toml")
         check(file.length() <= ConfigCodec.MAX_BYTES) { "模块配置超过大小限制" }
         val text = file.readText()
-        ConfigCodec.parse(text)
+        val imported = ConfigCodec.snapshot(text)
         val old = app.store.readConfig()
         if (old != ConfigCodec.template) app.engine.backup(old)
         // Keep the complete snapshot independent of future engine asset updates.
@@ -265,8 +294,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 writePrefs = app.store::update,
             )
             prefs.value = app.store.load()
-            config.value = text
-            editor.value = ConfigDraft.load(text)
+            editor.update { current ->
+                if (current == null || revision == null) ConfigDraft.from(imported)
+                else current.acknowledge(imported, revision)
+            }
             message.value = "已导入并保持断开。备份：$backup；请在设置中检查迁移说明。"
         } catch (error: Throwable) {
             prefs.value = app.store.load()

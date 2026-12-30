@@ -23,26 +23,32 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 
 @Composable fun PageDock(pager: PagerState, onSelect: (Int) -> Unit) {
     val appearance = LocalAppearance.current
     val colors = MaterialTheme.colorScheme
-    val items = listOf("概览" to Icons.Rounded.Dashboard, "节点" to Icons.Rounded.Hub,
-        "组网" to Icons.Rounded.Lan, "设置" to Icons.Rounded.Tune)
+    val items = remember {
+        listOf("概览" to Icons.Rounded.Dashboard, "节点" to Icons.Rounded.Hub,
+            "组网" to Icons.Rounded.Lan, "设置" to Icons.Rounded.Tune)
+    }
     if (appearance.liquid) {
         LiquidPageDock(pager, items, onSelect)
         return
     }
-    if (appearance.hyper) {
+    val largeText = LocalDensity.current.fontScale >= 1.3f
+    if (appearance.hyper && !largeText) {
         top.yukonga.miuix.kmp.basic.NavigationBar(
             items = items.map { top.yukonga.miuix.kmp.basic.NavigationItem(it.first, it.second) },
             selected = pager.currentPage, onClick = onSelect, showDivider = false)
         return
     }
-    if (!appearance.console) {
+    if (!appearance.console || largeText) {
         NavigationBar(containerColor = colors.surface) {
             items.forEachIndexed { index, (title, icon) ->
                 NavigationBarItem(selected = pager.currentPage == index, onClick = { onSelect(index) },
@@ -51,8 +57,10 @@ import androidx.compose.ui.unit.dp
         }
         return
     }
-    Box(Modifier.navigationBarsPadding().padding(horizontal = 18.dp, vertical = 8.dp)) {
-        BoxWithConstraints(Modifier.fillMaxWidth().height(66.dp).clip(RoundedCornerShape(32.dp))
+    val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1f else -1f
+    Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center) {
+        BoxWithConstraints(Modifier.widthIn(max = 520.dp).fillMaxWidth().height(66.dp).clip(RoundedCornerShape(32.dp))
             .background(colors.surface.copy(alpha = 0.95f)).border(1.dp, colors.outlineVariant.copy(alpha = 0.5f), RoundedCornerShape(32.dp))) {
             val width = maxWidth / 4
             val position by animateFloatAsState(pager.currentPage.toFloat(),
@@ -61,7 +69,7 @@ import androidx.compose.ui.unit.dp
             Box(Modifier.width(width).fillMaxHeight().graphicsLayer {
                 // The spring retargets from its current position/velocity. Reading
                 // it here avoids recomposing or measuring the page on each frame.
-                translationX = position * size.width
+                translationX = position * size.width * direction
             }.padding(5.dp).clip(RoundedCornerShape(28.dp)).background(colors.surfaceContainerHigh)
                 .border(1.dp, colors.outlineVariant.copy(alpha = 0.55f), RoundedCornerShape(28.dp)))
             Row(Modifier.fillMaxSize().selectableGroup()) {

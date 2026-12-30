@@ -27,14 +27,12 @@ enum class PreferencePage(val title: String) {
     HOME("设置"), APPEARANCE("外观与动效"), SERVICE("运行与省电"), WIFI("家庭网络"), BACKUP("备份与迁移"), DIAGNOSTICS("诊断日志"), ABOUT("关于 TierNest")
 }
 
-@Composable fun AppPreferences(model: AppModel, active: Boolean, onOpenConfig: () -> Unit, onImport: () -> Unit, onSubpage: (Boolean) -> Unit) {
+@Composable fun AppPreferences(model: AppModel, active: Boolean, onOpenConfig: () -> Unit, onImport: () -> Unit) {
     val prefs by model.prefs.collectAsStateWithLifecycle()
     val busy by model.busy.collectAsStateWithLifecycle()
-    val dashboard by model.dashboard.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val appearance = LocalAppearance.current
     val page by model.preferencePage.collectAsStateWithLifecycle()
-    LaunchedEffect(page) { onSubpage(page != PreferencePage.HOME) }
     var learn by remember { mutableStateOf(false) }
     var remove by remember { mutableStateOf<HomeNetwork?>(null) }
     var migrationConfirm by remember { mutableStateOf(false) }
@@ -56,7 +54,7 @@ enum class PreferencePage(val title: String) {
     }, label = "preference-navigation") { current ->
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
-                SettingsHeader(current.title, if (current == PreferencePage.HOME) "PREFERENCES" else "TIERNEST",
+                SettingsHeader(current.title,
                     onBack = if (current == PreferencePage.HOME) null else ({ model.preferencePage.value = PreferencePage.HOME }))
             }
             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -65,7 +63,10 @@ enum class PreferencePage(val title: String) {
                     item { GroupLabel("网络与连接") }
                     item { SettingsCard(padding = 4.dp) {
                         PreferenceRow(Icons.Rounded.Tune, "EasyTier 设置", "身份、节点、监听与网络参数", onClick = onOpenConfig)
-                        PreferenceRow(Icons.Rounded.PowerSettingsNew, "运行与省电", "手动 / 自动模式与锁屏暂停", if (prefs.automatic) "自动" else "手动") { model.preferencePage.value = PreferencePage.SERVICE }
+                        PreferenceRow(Icons.Rounded.PowerSettingsNew, "运行与省电", "服务模式、锁屏暂停与热点共享",
+                            if (ModePolicy.automatic(prefs.connectionMode, prefs.automatic)) "自动" else "手动") {
+                            model.preferencePage.value = PreferencePage.SERVICE
+                        }
                         PreferenceRow(Icons.Rounded.Home, "家庭网络", "可信 Wi-Fi 与检测方式", "${prefs.homes.size} 个") { model.preferencePage.value = PreferencePage.WIFI }
                     } }
                     item { GroupLabel("应用") }
@@ -79,24 +80,20 @@ enum class PreferencePage(val title: String) {
                 }
                 PreferencePage.APPEARANCE -> {
                     item { GroupLabel("界面风格") }
-                    item { ThemePicker(prefs.theme) { theme -> model.preference { it.copy(theme = theme) } } }
-                    item { SettingsCard {
-                        SmallNote("液态玻璃参考 Liquid-Glass-Android 的材质语言，以 Compose 实现，不引入其原生 View 库。")
-                        SmallNote("旧主题完整保留。切换主题不会改变明暗、配色或网络设置。")
-                    } }
+                    item { ThemePicker(prefs.theme, prefs.accent) { theme -> model.preference { it.copy(theme = theme) } } }
                     item { GroupLabel("明暗与配色") }
                     item { SettingsCard {
                         ChoiceStrip(listOf("跟随系统", "浅色", "深色"), prefs.colors.ordinal, { index -> model.preference { it.copy(colors = ColorMode.entries[index]) } })
                         if (prefs.theme == ThemeStyle.CONSOLE || prefs.theme == ThemeStyle.LIQUID) {
                             AccentPicker(prefs.accent) { accent -> model.preference { it.copy(accent = accent) } }
                         }
-                        if (prefs.theme == ThemeStyle.MATERIAL) PreferenceSwitch("壁纸动态取色", "Android 12 及以上可用", prefs.dynamicColor) { value -> model.preference { it.copy(dynamicColor = value) } }
+                        if (prefs.theme == ThemeStyle.MATERIAL && android.os.Build.VERSION.SDK_INT >= 31) {
+                            PreferenceSwitch("壁纸动态取色", "使用系统壁纸配色", prefs.dynamicColor) { value -> model.preference { it.copy(dynamicColor = value) } }
+                        }
                     } }
                     item { GroupLabel("动效") }
                     item { SettingsCard {
-                        PreferenceSwitch("减少动态效果", "子页改用淡入淡出；同时遵循系统动画设置", prefs.reduceMotion) { value -> model.preference { it.copy(reduceMotion = value) } }
-                        SmallNote("左右滑动可切换主页面，点击底部导航直接切换。背景光晕不持续播放动画。")
-                        if (prefs.theme == ThemeStyle.LIQUID) SmallNote("Android 13+ 支持背景透镜，较早版本使用磨砂外观。不使用传感器或全屏截图轮询，不是参考库完整效果的移植。")
+                        PreferenceSwitch("减少动态效果", "关闭滑动过渡和弹簧动效，保留淡入淡出", prefs.reduceMotion) { value -> model.preference { it.copy(reduceMotion = value) } }
                     } }
                 }
                 PreferencePage.SERVICE -> {
@@ -126,6 +123,7 @@ enum class PreferencePage(val title: String) {
                                 model.preference { it.copy(hotspotAccess = value) }
                             }
                             if (prefs.hotspotAccess) {
+                                val dashboard by model.dashboard.collectAsStateWithLifecycle()
                                 SmallNote(when {
                                     !prefs.requested -> "连接组网并开启系统 Wi-Fi 热点后生效"
                                     !dashboard.active -> "组网连接暂停时，热点共享也会暂停"

@@ -129,6 +129,8 @@ restart_easytier_for_reason() {
 # Debounce, cooldown and a failed restart must not consume a pending change.
 reconcile_underlay_change() {
     current_underlay_signature=$(underlay_signature)
+    if [ "$current_underlay_signature" = "$last_underlay_signature" ] &&
+        [ "$current_underlay_signature" = "$recovered_underlay_signature" ]; then return 0; fi
     underlay_change_epoch=$(date +%s)
     case "$underlay_change_epoch" in *[!0-9]*|'') underlay_change_epoch=0;; esac
     if [ "$current_underlay_signature" != "$last_underlay_signature" ]; then
@@ -169,6 +171,8 @@ reconcile_underlay_change() {
 
 reconcile_external_vpn_change() {
     current_external_vpn_state=$(external_vpn_state)
+    if [ "$current_external_vpn_state" = "$last_external_vpn_state" ] &&
+        [ "$current_external_vpn_state" = "$recovered_external_vpn_state" ]; then return 0; fi
     vpn_change_epoch=$(date +%s)
     if [ "$current_external_vpn_state" != "$last_external_vpn_state" ]; then
         printf '%s|%s|%s\n' "$vpn_change_epoch" "${last_external_vpn_state:-none}" "${current_external_vpn_state:-none}" > "$LAST_VPN_CHANGE_FILE"
@@ -251,12 +255,11 @@ while true; do
         exit 0
     fi
 
-    if easytier_app_vpn_active; then
+    if app_signal=$(easytier_app_vpn_state); then
         conflict_epoch=$(date +%s)
         case "$conflict_epoch" in *[!0-9]*|'') conflict_epoch=0;; esac
         if [ "$last_app_conflict" != 1 ]; then
-            app_signal=$(easytier_app_vpn_state 2>/dev/null | tr '
-' '  ' | head -c 512)
+            app_signal=$(printf '%s' "$app_signal" | tr '\r\n' '  ' | head -c 512)
             printf '%s|active|%s
 ' "$conflict_epoch" "$app_signal" > "$LAST_APP_CONFLICT_FILE"
             log_msg "EasyTier APP VPN conflict detected; pausing TierNest core instead of treating it as a generic external VPN"
@@ -281,7 +284,8 @@ while true; do
         recovered_underlay_signature=$last_underlay_signature
     fi
 
-    if ! core_running; then
+    current_core_pid=$(core_pid 2>/dev/null || true)
+    if [ -z "$current_core_pid" ]; then
         cleanup_hotspot_access
         cleanup_tun_firewall_guard
         cleanup_route_guard
@@ -297,9 +301,9 @@ while true; do
         last_rpc_check=0
         last_underlay_signature=$(underlay_signature)
         recovered_underlay_signature=$last_underlay_signature
+        current_core_pid=$(core_pid 2>/dev/null || true)
     fi
 
-    current_core_pid=$(core_pid 2>/dev/null || true)
     if [ -n "$current_core_pid" ] && [ "$current_core_pid" != "$last_core_pid" ]; then
         last_core_pid=$current_core_pid
         last_recovery_epoch=$(date +%s)

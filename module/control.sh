@@ -25,7 +25,7 @@ print_status() {
     echo "pid=$pid"
     echo "tun=$dev"
     echo "framework=$(framework_name)"
-    vpn_state=$(overview_sample vpn)
+    vpn_state=$(overview_sample vpn "$dev")
     [ -n "$vpn_state" ] || vpn_state=none
     echo "route_guard=$ROUTE_GUARD"
     echo "route_strategy=$(route_strategy_effective)"
@@ -35,15 +35,7 @@ print_status() {
     echo "requested_route_table=$REQUESTED_ROUTE_TABLE"
     echo "route_table=$active_table"
     echo "rule_priority=$pref"
-    local_override_count=$(grep -c . "$LOCAL_ROUTE_OVERRIDES_FILE" 2>/dev/null || true)
-    case "$local_override_count" in *[!0-9]*|'') local_override_count=0;; esac
-    echo "local_route_override_count=$local_override_count"
-    android_route_count=$(grep -c . "$ANDROID_ROUTE_SPECS_FILE" 2>/dev/null || true)
-    case "$android_route_count" in *[!0-9]*|'') android_route_count=0;; esac
-    android_table_count=$(grep -c . "$ANDROID_ROUTE_TABLES_FILE" 2>/dev/null || true)
-    case "$android_table_count" in *[!0-9]*|'') android_table_count=0;; esac
-    echo "android_app_route_count=$android_route_count"
-    echo "android_app_table_count=$android_table_count"
+    print_route_counts
     echo "external_vpn=$vpn_state"
     echo "easytier_app_vpn=$(overview_sample app)"
     echo "auto_restart_on_vpn_change=$AUTO_RESTART_ON_VPN_CHANGE"
@@ -63,16 +55,15 @@ print_status() {
     configured_dev=$(get_toml_string dev_name 2>/dev/null)
     [ -n "$configured_dev" ] || configured_dev=auto-tunX
     echo "config_dev_name=$configured_dev"
-    echo "config_enable_kcp_proxy=$(get_toml_bool enable_kcp_proxy false)"
-    echo "config_use_smoltcp=$(get_toml_bool use_smoltcp false)"
-    echo "tcp_compatibility=$(tcp_compatibility_state)"
+    status_kcp=$(get_toml_bool enable_kcp_proxy false)
+    status_smoltcp=$(get_toml_bool use_smoltcp false)
+    echo "config_enable_kcp_proxy=$status_kcp"
+    echo "config_use_smoltcp=$status_smoltcp"
+    echo "tcp_compatibility=$(tcp_compatibility_state "$status_kcp" "$status_smoltcp")"
     echo "health_tcp_target=$HEALTH_TCP_TARGET"
     echo "health_tcp_port=$HEALTH_TCP_PORT"
     if [ -r "$COMMAND_ARGS" ]; then echo "config_mode=command_args"; else echo "config_mode=toml"; fi
     echo "module_version=$(sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null)"
-    transport_count=$(grep -c '^active ' "$TRANSPORT_ENDPOINTS_FILE" 2>/dev/null || true)
-    case "$transport_count" in *[!0-9]*|'') transport_count=0;; esac
-    echo "transport_endpoint_count=$transport_count"
     echo "last_recovery_event=$(cat "$LAST_RECOVERY_EVENT_FILE" 2>/dev/null || echo none)"
     echo "transport_log=$TRANSPORT_LOG"
     echo "core_log=$CORE_LOG"
@@ -111,35 +102,35 @@ print_overview() (
     OVERVIEW_SAMPLE_READY=0
     OVERVIEW_PID=$(overview_sample pid)
     OVERVIEW_TUN=$(overview_sample tun)
-    OVERVIEW_VPN=$(overview_sample vpn)
+    OVERVIEW_VPN=$(overview_sample vpn "$OVERVIEW_TUN")
     OVERVIEW_APP=$(overview_sample app)
     OVERVIEW_UNDERLAY=$(overview_sample underlay)
-    OVERVIEW_RPC=$(overview_sample rpc)
+    if [ "${1:-}" = with-topology ] && [ -n "$OVERVIEW_PID" ]; then
+        read_rpc_snapshot 5
+        OVERVIEW_RPC=$rpc_result
+    else
+        OVERVIEW_RPC=$(overview_sample rpc)
+    fi
     OVERVIEW_ENDPOINTS=$(overview_sample endpoints)
+    OVERVIEW_ROUTE_COUNTS=$(print_route_counts)
     OVERVIEW_SAMPLE_READY=1
     echo 'schema=1'
     echo "sampled_at=$(date +%s)"
     (print_status) | sed 's/^/status./'
     (print_metrics) | sed 's/^/metrics./'
+    # Keep the raw, potentially multi-line JSON last and outside the key/value
+    # sections. Plain overview/status/metrics never include node details.
+    if [ "${1:-}" = with-topology ] && [ -n "$OVERVIEW_PID" ]; then
+        printf 'topology_json='
+        print_rpc_routes
+    fi
 )
 
-print_topology_json() {
-    pid=$(core_pid 2>/dev/null || true)
-    [ -n "$pid" ] || { echo '[]'; return 0; }
-    portal=$(get_rpc_portal)
-    if command -v timeout >/dev/null 2>&1; then
-        output=$(timeout 8 "$CLI" --rpc-portal "$portal" -o json route list 2>/dev/null || true)
-    else
-        output=$("$CLI" --rpc-portal "$portal" -o json route list 2>/dev/null || true)
-    fi
-    trimmed=$(printf '%s' "$output" | sed -e 's/^[[:space:]]*//' | head -c 1)
-    if [ "$trimmed" = "[" ]; then
-        printf '%s
-' "$output"
-    else
-        echo '[]'
-    fi
-}
+print_topology_json() (
+    core_running || { echo '[]'; exit 0; }
+    read_rpc_snapshot 8
+    print_rpc_routes
+)
 
 print_topology_locations_b64() {
     [ -r "$NODE_LOCATIONS_FILE" ] || { echo; return 0; }
@@ -270,7 +261,7 @@ case "$command" in
         export_logs
         ;;
     overview)
-        print_overview
+        print_overview "${2:-}"
         ;;
     metrics)
         print_metrics

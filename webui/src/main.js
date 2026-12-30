@@ -1,6 +1,6 @@
-import { buildTopologyGraph } from './topology.js';
+import { buildTopologyGraph, topologyPage } from './topology.js';
 import { LatestRequest } from './requests.js';
-import { formatLogLine, filterLogLines } from './log-format.js';
+import { createLogFormatter, filterLogLines } from './log-format.js';
 import { enableEdgeToEdge, exec, moduleInfo, toast as ksuToast } from 'kernelsu';
 import { parse as parseTomlDocument, stringify as stringifyTomlDocument } from 'smol-toml';
 import './styles.css';
@@ -12,6 +12,30 @@ const MODDIR = '/data/adb/modules/tiernest';
 const CONTROL = `${MODDIR}/control.sh`;
 const STATUS_REFRESH_INTERVAL_MS = 10_000;
 const LOG_REFRESH_INTERVAL_MS = 5_000;
+
+const themeSelect = document.getElementById('theme-select');
+const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
+const themeColor = document.querySelector('meta[name="theme-color"]');
+
+function applyTheme() {
+  const mode = themeSelect.value;
+  const dark = mode === 'system' ? systemTheme.matches : mode === 'dark';
+  document.documentElement.dataset.themeMode = mode;
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  themeSelect.parentElement.title = `外观 · ${themeSelect.selectedOptions[0].textContent}`;
+  themeColor.content = dark ? '#101d26' : '#edf4f4';
+}
+
+try {
+  const saved = document.documentElement.dataset.themeMode || localStorage.getItem('tiernest_theme');
+  if (saved === 'light' || saved === 'dark') themeSelect.value = saved;
+} catch { /* Fall back to the system theme when storage is disabled. */ }
+applyTheme();
+systemTheme.addEventListener('change', applyTheme);
+themeSelect.addEventListener('change', () => {
+  applyTheme();
+  try { localStorage.setItem('tiernest_theme', themeSelect.value); } catch { /* Session only. */ }
+});
 
 // Enable Android Edge-To-Edge
 try {
@@ -74,9 +98,8 @@ function formatShortVersion(rawVersion) {
 function utf8ToBase64(str) {
   const bytes = new TextEncoder().encode(str);
   let binary = '';
-  const len = bytes.byteLength;
-  for (let i = 0; i < len; i++) {
-    binary += String.fromCharCode(bytes[i]);
+  for (let i = 0; i < bytes.length; i += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
   }
   return btoa(binary);
 }
@@ -121,14 +144,11 @@ async function runControl(cmd, ...args) {
 // ==========================================
 
 function showToast(message, type = 'info') {
-  try {
-    if (typeof ksuToast === 'function') ksuToast(message);
-  } catch (e) {
-    // fallback
-  }
-
   const container = document.getElementById('toast-container');
-  if (!container) return;
+  if (!container) {
+    try { ksuToast(message); } catch { /* Host feedback unavailable. */ }
+    return;
+  }
 
   const toast = document.createElement('div');
   toast.className = `toast-item ${type}`;
@@ -137,10 +157,8 @@ function showToast(message, type = 'info') {
   container.appendChild(toast);
 
   setTimeout(() => {
-    toast.style.opacity = '0';
-    toast.style.transform = 'translateY(-10px)';
-    toast.style.transition = 'all 0.25s ease';
-    setTimeout(() => toast.remove(), 250);
+    toast.classList.add('is-leaving');
+    setTimeout(() => toast.remove(), 160);
   }, 2800);
 }
 
@@ -154,6 +172,7 @@ function escapeHtml(str) {
 }
 
 let modalResolver = null;
+let modalTrigger = null;
 const confirmModalEl = document.getElementById('confirm-modal');
 const modalTitleEl = document.getElementById('modal-title');
 const modalMessageEl = document.getElementById('modal-message');
@@ -161,26 +180,38 @@ const modalConfirmBtn = document.getElementById('modal-confirm-btn');
 const modalCancelBtn = document.getElementById('modal-cancel-btn');
 
 function showConfirmModal(title, message, confirmText = '确定', isDanger = false) {
+  if (modalResolver) return Promise.resolve(false);
   return new Promise((resolve) => {
     modalResolver = resolve;
+    modalTrigger = document.activeElement;
     modalTitleEl.textContent = title;
     modalMessageEl.textContent = message;
     modalConfirmBtn.textContent = confirmText;
     modalConfirmBtn.className = isDanger ? 'btn btn-danger' : 'btn btn-primary';
     confirmModalEl.classList.add('is-open');
     confirmModalEl.setAttribute('aria-hidden', 'false');
+    modalCancelBtn.focus({ preventScroll: true });
   });
 }
 
 function closeConfirmModal(result) {
+  if (!modalResolver) return;
+  if (confirmModalEl.contains(document.activeElement)) document.activeElement.blur();
+  modalTrigger?.focus({ preventScroll: true });
+  modalTrigger = null;
   confirmModalEl.classList.remove('is-open');
   confirmModalEl.setAttribute('aria-hidden', 'true');
-  if (modalResolver) {
-    modalResolver(result);
-    modalResolver = null;
-  }
+  modalResolver(result);
+  modalResolver = null;
 }
 
+confirmModalEl?.addEventListener('keydown', event => {
+  if (event.key === 'Escape') closeConfirmModal(false);
+  if (event.key === 'Tab') {
+    event.preventDefault();
+    (document.activeElement === modalConfirmBtn ? modalCancelBtn : modalConfirmBtn).focus();
+  }
+});
 modalConfirmBtn?.addEventListener('click', () => closeConfirmModal(true));
 modalCancelBtn?.addEventListener('click', () => closeConfirmModal(false));
 confirmModalEl?.addEventListener('click', (e) => {
@@ -211,20 +242,6 @@ function formatUptime(seconds) {
   if (h > 0) return `${h}小时 ${m}分 ${s}秒`;
   if (m > 0) return `${m}分 ${s}秒`;
   return `${s}秒`;
-}
-
-function formatEpoch(epoch) {
-  const ep = parseInt(epoch, 10);
-  if (isNaN(ep) || ep <= 0) return '—';
-  const date = new Date(ep * 1000);
-  const pad = (n) => String(n).padStart(2, '0');
-  const Y = date.getFullYear();
-  const M = pad(date.getMonth() + 1);
-  const D = pad(date.getDate());
-  const h = pad(date.getHours());
-  const m = pad(date.getMinutes());
-  const s = pad(date.getSeconds());
-  return `${Y}-${M}-${D} ${h}:${m}:${s}`;
 }
 
 function parseKeyValue(text) {
@@ -285,31 +302,29 @@ const DEFAULT_CONFIG_TEMPLATE = {
   },
 };
 
-function cloneConfig(cfg) {
-  return JSON.parse(JSON.stringify(cfg));
-}
-
-function parseToml(text) {
-  const document = parseTomlDocument(text);
+function parseToml(text, document = parseTomlDocument(text)) {
   const result = {
-    ...cloneConfig(DEFAULT_CONFIG_TEMPLATE),
     ...document,
+    ipv4: document.ipv4 ?? '',
+    dhcp: document.dhcp ?? false,
     network_identity: {
       ...DEFAULT_CONFIG_TEMPLATE.network_identity,
       ...(document.network_identity || {}),
     },
     flags: {
-      ...DEFAULT_CONFIG_TEMPLATE.flags,
+      // Effective defaults from EasyTier 2.7.2. The reset template makes
+      // explicit choices of its own, which only apply when present on disk.
+      dev_name: '',
+      enable_encryption: true,
+      enable_ipv6: true,
+      bind_device: true,
+      mtu: 1380,
       ...(document.flags || {}),
     },
-    peers: Array.isArray(document.peer)
-      ? document.peer.map((peer) => ({ ...peer }))
-      : [],
+    peers: Array.isArray(document.peer) ? document.peer : [],
   };
   delete result.peer;
   if (!Array.isArray(result.listeners)) result.listeners = [];
-  if (!Array.isArray(result.mapped_listeners)) result.mapped_listeners = [];
-  if (!Array.isArray(result.exit_nodes)) result.exit_nodes = [];
   return result;
 }
 
@@ -329,6 +344,27 @@ function generateToml(config) {
   return stringifyTomlDocument(document).trimEnd() + '\n';
 }
 
+// Form defaults are just display values. Only edits should create missing
+// TOML keys or change a credential-only identity. Lists use copy-on-write.
+function patchVisualDocument(source, fields) {
+  const document = { ...source.document };
+  let changed = false;
+  for (const [section, values] of Object.entries(fields)) {
+    const target = section === 'root' ? document : { ...document[section] };
+    for (const [name, value] of Object.entries(values)) {
+      if (source.fields[section][name] === value) continue;
+      if (section === 'flags' && name === 'mtu' && (!Number.isInteger(value) || value < 576 || value > 9000)) {
+        throw new Error('MTU 请输入 576–9000 的整数');
+      }
+      changed = true;
+      if (name === 'ipv4' && !value) delete target[name];
+      else target[name] = value;
+      if (section !== 'root') document[section] = target;
+    }
+  }
+  return changed ? stringifyTomlDocument(document).trimEnd() + '\n' : source.text;
+}
+
 // ==========================================
 // Application State & DOM Bindings
 // ==========================================
@@ -339,40 +375,39 @@ const state = {
   activeLogType: 'tiernest', // 'tiernest' | 'network' | 'transport' | 'hotspot'
   hotspotAccessBusy: false,
   hotspotEnabled: false,
-  hotspotStatusSeq: 0,
-  routeStatusSeq: 0,
   configBusy: false,
   routeStrategyBusy: false,
   routeStrategy: '',
   rawLogContent: '',
+  serviceBusy: false,
   logFilterKeyword: '',
   autoRefreshLog: false,
   logLinesLimit: 200,
-  topologyNodes: [],
-  topologyFilter: (() => { const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('tiernest_topology_filter') : ''; return saved === 'virtual_only' ? 'virtual_only' : 'all'; })(),
+  topologyFilter: 'all',
   selectedTopologyNodeId: null,
-  rawTopologyRoutes: [],
+  topologyJson: null,
+  localAddress: '',
   lastTopologyAt: 0,
-  config: cloneConfig(DEFAULT_CONFIG_TEMPLATE),
+  config: { listeners: [], peers: [] },
+  visualSource: null,
   settingsLoaded: false,
   lastStatus: {},
-  lastMetrics: {},
-  busy: false,
   statusTimer: null,
   logTimer: null,
 };
 
+try {
+  if (localStorage.getItem('tiernest_topology_filter') === 'virtual_only') state.topologyFilter = 'virtual_only';
+} catch { /* Some module WebViews disable storage. Keep the session default. */ }
 
 const readRequests = {
   overview: new LatestRequest(), topology: new LatestRequest(), logs: new LatestRequest(),
-  settings: new LatestRequest(),
+  settings: new LatestRequest(), route: new LatestRequest(), hotspot: new LatestRequest(),
 };
 
 function invalidateReadRequests() {
   Object.values(readRequests).forEach(request => request.invalidate());
-  state.hotspotStatusSeq++;
-  state.routeStatusSeq++;
-  state.busy = false;
+  setConfigReading(false);
   document.body.classList.remove('is-busy');
   dom.topologyRefreshBtn?.classList.remove('is-spinning');
 }
@@ -398,17 +433,22 @@ function stopLogPolling() {
 async function refreshVisibleTab() {
   if (!pageIsVisible()) return;
   if (state.activeTab === 'tab-overview') {
-    await refreshOverviewStatus({ quiet: true });
-    if (Date.now() - state.lastTopologyAt >= 60_000) loadTopology({ quiet: true });
+    const refreshed = await refreshOverviewStatus({ quiet: true });
+    if (refreshed && state.activeTab === 'tab-overview' && Date.now() - state.lastTopologyAt >= 60_000) {
+      await loadTopology({ quiet: true });
+    }
   } else if (state.activeTab === 'tab-settings') {
-    if (!state.settingsLoaded) await loadSettingsConfig();
-    await Promise.all([refreshRouteStrategyStatus({ quiet: true }), refreshHotspotAccessStatus({ quiet: true })]);
+    await Promise.all([
+      !state.settingsLoaded && loadSettingsConfig(),
+      refreshRouteStrategyStatus({ quiet: true }),
+      refreshHotspotAccessStatus({ quiet: true }),
+    ]);
   }
 }
 
 function startStatusPolling() {
   stopStatusPolling();
-  if (!pageIsVisible() || state.lastStatus?.manual_stop === '1') return;
+  if (!pageIsVisible() || state.activeTab === 'tab-logs' || state.lastStatus?.manual_stop === '1') return;
   state.statusTimer = setInterval(() => {
     refreshVisibleTab();
   }, STATUS_REFRESH_INTERVAL_MS);
@@ -416,7 +456,7 @@ function startStatusPolling() {
 
 function startLogPolling() {
   stopLogPolling();
-  if (!pageIsVisible() || state.lastStatus?.manual_stop === '1' || !state.autoRefreshLog) return;
+  if (!pageIsVisible() || state.activeTab !== 'tab-logs' || state.lastStatus?.manual_stop === '1' || !state.autoRefreshLog) return;
   state.logTimer = setInterval(() => {
     if (state.activeTab === 'tab-logs' && state.autoRefreshLog && pageIsVisible()) {
       loadCurrentLogs();
@@ -426,8 +466,8 @@ function startLogPolling() {
 
 function syncPollingVisibility({ refreshNow = false } = {}) {
   const visible = pageIsVisible();
-  document.documentElement.dataset.tiernestPolling = visible && state.lastStatus?.manual_stop !== '1' ? 'active' : 'paused';
   if (!visible) {
+    document.documentElement.dataset.tiernestPolling = 'paused';
     stopStatusPolling();
     stopLogPolling();
     invalidateReadRequests();
@@ -435,9 +475,10 @@ function syncPollingVisibility({ refreshNow = false } = {}) {
   }
   startStatusPolling();
   startLogPolling();
+  document.documentElement.dataset.tiernestPolling = state.statusTimer || state.logTimer ? 'active' : 'paused';
   if (refreshNow) {
     refreshVisibleTab();
-    if (state.activeTab === 'tab-logs' && state.autoRefreshLog) loadCurrentLogs();
+    if (state.activeTab === 'tab-logs' && (state.autoRefreshLog || !state.rawLogContent)) loadCurrentLogs();
   }
 }
 
@@ -459,6 +500,8 @@ const dom = {
   overviewUpdatedTime: document.getElementById('overview-updated-time'),
   overviewFrameworkTag: document.getElementById('overview-framework-tag'),
   overviewModeBadge: document.getElementById('overview-mode-badge'),
+  metricsGrid: document.querySelector('.metrics-grid'),
+  topologySection: document.getElementById('topology-section'),
   statPid: document.getElementById('stat-pid'),
   statTun: document.getElementById('stat-tun'),
   statIp: document.getElementById('stat-ip'),
@@ -488,6 +531,11 @@ const dom = {
   topologySummaryTitle: document.getElementById('topology-summary-title'),
   topologySummaryText: document.getElementById('topology-summary-text'),
   topologyNodeCount: document.getElementById('topology-node-count'),
+  topologyPager: document.getElementById('topology-pager'),
+  topologyPage: document.getElementById('topology-page'),
+  topologyPrev: document.getElementById('topology-prev'),
+  topologyNext: document.getElementById('topology-next'),
+  topologyViewport: document.getElementById('topology-viewport'),
   topologySvg: document.getElementById('topology-svg'),
   topologyPlaceholder: document.getElementById('topology-placeholder'),
   topologyDetail: document.getElementById('topology-detail'),
@@ -502,6 +550,8 @@ const dom = {
   // Settings Tab Banners
   commandArgsBanner: document.getElementById('command-args-warning-banner'),
   configErrorBanner: document.getElementById('config-error-alert-banner'),
+  configReadStatus: document.getElementById('config-read-status'),
+  configFields: document.querySelectorAll('.settings-subview > fieldset'),
   configErrorTitle: document.getElementById('config-error-title'),
   configErrorDetail: document.getElementById('config-error-detail'),
   closeConfigErrorBtn: document.getElementById('close-config-error-btn'),
@@ -620,33 +670,48 @@ function hideConfigError() {
 // Tab Navigation
 // ==========================================
 
-function switchTab(targetTabId) {
-  if (state.activeTab !== targetTabId) readRequests.logs.invalidate();
+const tabScroll = new Map();
+
+function switchTab(targetTabId, { refresh = true } = {}) {
+  const changed = state.activeTab !== targetTabId;
+  if (changed) {
+    tabScroll.set(state.activeTab, window.scrollY);
+    readRequests.logs.invalidate();
+    readRequests.topology.invalidate();
+    dom.topologyRefreshBtn?.classList.remove('is-spinning');
+  }
   state.activeTab = targetTabId;
 
   dom.navItems.forEach((item) => {
     const isCurrent = item.dataset.target === targetTabId;
     item.classList.toggle('is-active', isCurrent);
     item.setAttribute('aria-selected', isCurrent ? 'true' : 'false');
+    item.tabIndex = isCurrent ? 0 : -1;
   });
 
   dom.tabPanels.forEach((panel) => {
     panel.classList.toggle('is-active', panel.id === targetTabId);
   });
 
-  if (targetTabId === 'tab-overview') {
-    refreshOverviewStatus({ quiet: true });
-  } else if (targetTabId === 'tab-settings') {
-    if (!state.settingsLoaded) loadSettingsConfig();
-    refreshRouteStrategyStatus({ quiet: true });
-    refreshHotspotAccessStatus({ quiet: true });
-  } else if (targetTabId === 'tab-logs') {
-    loadCurrentLogs();
-  }
+  if (changed) window.scrollTo(0, tabScroll.get(targetTabId) || 0);
+  syncPollingVisibility();
+  if (!refresh) return;
+  if (targetTabId === 'tab-logs') loadCurrentLogs();
+  else refreshVisibleTab();
 }
 
-dom.navItems.forEach((btn) => {
+dom.navItems.forEach((btn, index) => {
+  btn.tabIndex = btn.dataset.target === state.activeTab ? 0 : -1;
+  btn.setAttribute('aria-controls', btn.dataset.target);
   btn.addEventListener('click', () => switchTab(btn.dataset.target));
+  btn.addEventListener('keydown', event => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const length = dom.navItems.length;
+    const next = dom.navItems[(index + (event.key === 'ArrowRight' ? 1 : -1) + length) % length];
+    next.focus();
+    switchTab(next.dataset.target);
+  });
 });
 
 // ==========================================
@@ -657,6 +722,8 @@ function presentSettingsMode(mode) {
   state.settingsMode = mode;
   dom.viewModeVisualBtn.classList.toggle('is-active', mode === 'visual');
   dom.viewModeTomlBtn.classList.toggle('is-active', mode === 'toml');
+  dom.viewModeVisualBtn.setAttribute('aria-pressed', String(mode === 'visual'));
+  dom.viewModeTomlBtn.setAttribute('aria-pressed', String(mode === 'toml'));
   dom.settingsVisualView.classList.toggle('is-active', mode === 'visual');
   dom.settingsTomlView.classList.toggle('is-active', mode === 'toml');
 }
@@ -665,13 +732,11 @@ function switchSettingsMode(mode) {
   if (mode === state.settingsMode) return;
   try {
     if (mode === 'visual') {
-      const parsed = parseToml(dom.tomlRawEditor.value);
-      state.config = parsed;
-      populateVisualForm(parsed);
+      const text = rawEditorSource();
+      loadVisualSource(text, text === state.visualSource?.text ? state.visualSource.document : undefined);
       dom.editorStatusText.textContent = '已同步至表单';
     } else {
-      collectVisualForm();
-      dom.tomlRawEditor.value = generateToml(state.config);
+      dom.tomlRawEditor.value = getCurrentTomlPayload();
       updateEditorStats();
     }
     presentSettingsMode(mode);
@@ -685,7 +750,21 @@ dom.viewModeTomlBtn?.addEventListener('click', () => switchSettingsMode('toml'))
 
 function updateEditorStats() {
   const val = dom.tomlRawEditor?.value || '';
-  if (dom.editorCharCount) dom.editorCharCount.textContent = `${val.length} 字符 · ${val.split('\n').length} 行`;
+  let lines = 1;
+  for (let i = val.indexOf('\n'); i >= 0; i = val.indexOf('\n', i + 1)) lines++;
+  if (dom.editorCharCount) dom.editorCharCount.textContent = `${val.length} 字符 · ${lines} 行`;
+}
+
+// Textareas normalize CRLF. Return the original bytes if the text is unchanged.
+function rawEditorSource() {
+  const text = dom.tomlRawEditor.value;
+  return text === state.visualSource?.editorText ? state.visualSource.text : text;
+}
+
+function loadVisualSource(text, document = parseTomlDocument(text)) {
+  state.config = parseToml(text, document);
+  populateVisualForm(state.config);
+  state.visualSource = { text, editorText: dom.tomlRawEditor.value, document, fields: readVisualFields() };
 }
 
 dom.tomlRawEditor?.addEventListener('input', updateEditorStats);
@@ -693,10 +772,8 @@ dom.tomlRawEditor?.addEventListener('input', updateEditorStats);
 dom.editorFormatBtn?.addEventListener('click', () => {
   try {
     const document = parseTomlDocument(dom.tomlRawEditor.value);
-    const parsed = parseToml(dom.tomlRawEditor.value);
     dom.tomlRawEditor.value = stringifyTomlDocument(document);
-    state.config = parsed;
-    populateVisualForm(parsed);
+    loadVisualSource(dom.tomlRawEditor.value, document);
     updateEditorStats();
     hideConfigError();
     showToast('当前 TOML 已格式化', 'success');
@@ -708,9 +785,8 @@ dom.editorFormatBtn?.addEventListener('click', () => {
 dom.editorResetTemplateBtn?.addEventListener('click', async () => {
   const ok = await showConfirmModal('重置为默认模板', '将恢复为 EasyTier 初始默认配置，未保存的内容将丢失。', '恢复默认', true);
   if (!ok) return;
-  state.config = cloneConfig(DEFAULT_CONFIG_TEMPLATE);
-  dom.tomlRawEditor.value = generateToml(state.config);
-  populateVisualForm(state.config);
+  dom.tomlRawEditor.value = generateToml(DEFAULT_CONFIG_TEMPLATE);
+  loadVisualSource(dom.tomlRawEditor.value);
   updateEditorStats();
   hideConfigError();
   showToast('已重置为默认配置模板', 'info');
@@ -750,34 +826,37 @@ function populateVisualForm(cfg) {
   renderPeersList();
 }
 
-function collectVisualForm() {
-  state.config.instance_name = dom.cfgInstanceName.value.trim() || 'default';
-  state.config.hostname = dom.cfgHostname.value.trim();
-  state.config.ipv4 = dom.cfgIpv4.value.trim();
-  state.config.dhcp = dom.cfgDhcp.checked;
-
-  state.config.network_identity = state.config.network_identity || {};
-  state.config.network_identity.network_name = dom.cfgNetworkName.value.trim() || 'default';
-  state.config.network_identity.network_secret = dom.cfgNetworkSecret.value;
-
-  state.config.rpc_portal = dom.cfgRpcPortal.value.trim() || '127.0.0.1:15888';
-
-  state.config.flags = state.config.flags || {};
-  state.config.flags.dev_name = dom.cfgDevName.value.trim();
-  state.config.flags.mtu = parseInt(dom.cfgMtu.value, 10) || 1380;
-  state.config.flags.enable_encryption = dom.flagEncryption.checked;
-  state.config.flags.enable_ipv6 = dom.flagIpv6.checked;
-  state.config.flags.latency_first = dom.flagLatency.checked;
-  state.config.flags.disable_p2p = dom.flagP2p.checked;
-  state.config.flags.bind_device = dom.flagBind.checked;
-  state.config.flags.private_mode = dom.flagPrivate.checked;
-  state.config.flags.enable_exit_node = dom.flagExit.checked;
-  state.config.flags.disable_udp_hole_punching = dom.flagNoUdpPunch.checked;
-  state.config.flags.disable_tcp_hole_punching = dom.flagNoTcpPunch.checked;
-  if (dom.flagKcpProxy) state.config.flags.enable_kcp_proxy = dom.flagKcpProxy.checked;
-  if (dom.flagSmoltcp) state.config.flags.use_smoltcp = dom.flagSmoltcp.checked;
-
-  return state.config;
+function readVisualFields() {
+  return {
+    root: {
+      instance_name: dom.cfgInstanceName.value.trim() || 'default',
+      hostname: dom.cfgHostname.value.trim(),
+      ipv4: dom.cfgIpv4.value.trim(),
+      dhcp: dom.cfgDhcp.checked,
+      rpc_portal: dom.cfgRpcPortal.value.trim() || '127.0.0.1:15888',
+      peer: state.config.peers,
+      listeners: state.config.listeners,
+    },
+    network_identity: {
+      network_name: dom.cfgNetworkName.value.trim() || 'default',
+      network_secret: dom.cfgNetworkSecret.value,
+    },
+    flags: {
+      dev_name: dom.cfgDevName.value.trim(),
+      mtu: Number(dom.cfgMtu.value),
+      enable_encryption: dom.flagEncryption.checked,
+      enable_ipv6: dom.flagIpv6.checked,
+      latency_first: dom.flagLatency.checked,
+      disable_p2p: dom.flagP2p.checked,
+      bind_device: dom.flagBind.checked,
+      private_mode: dom.flagPrivate.checked,
+      enable_exit_node: dom.flagExit.checked,
+      disable_udp_hole_punching: dom.flagNoUdpPunch.checked,
+      disable_tcp_hole_punching: dom.flagNoTcpPunch.checked,
+      enable_kcp_proxy: dom.flagKcpProxy.checked,
+      use_smoltcp: dom.flagSmoltcp.checked,
+    },
+  };
 }
 
 function updateKcpSmoltcpComboHint() {
@@ -809,6 +888,8 @@ dom.flagSmoltcp?.addEventListener('change', updateKcpSmoltcpComboHint);
 dom.toggleSecretBtn?.addEventListener('click', () => {
   const isPwd = dom.cfgNetworkSecret.type === 'password';
   dom.cfgNetworkSecret.type = isPwd ? 'text' : 'password';
+  dom.toggleSecretBtn.setAttribute('aria-pressed', String(isPwd));
+  dom.toggleSecretBtn.title = isPwd ? '隐藏密钥' : '显示密钥';
   const icon = document.getElementById('eye-icon');
   if (icon) {
     icon.innerHTML = isPwd
@@ -819,7 +900,7 @@ dom.toggleSecretBtn?.addEventListener('click', () => {
 
 // Listeners dynamic list
 function renderListenersList() {
-  const list = state.config.listeners || [];
+  const list = state.config.listeners;
   if (list.length === 0) {
     dom.listenersContainer.innerHTML = '<div class="empty-item-placeholder">暂未配置监听端口 (将无法被其他节点主动连接)</div>';
     return;
@@ -837,25 +918,24 @@ function renderListenersList() {
   `,
     )
     .join('');
-
-  dom.listenersContainer.querySelectorAll('[data-del-listener]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const idx = parseInt(btn.dataset.delListener, 10);
-      state.config.listeners.splice(idx, 1);
-      renderListenersList();
-    });
-  });
 }
+
+dom.listenersContainer?.addEventListener('click', event => {
+  const button = event.target.closest('[data-del-listener]');
+  if (!button) return;
+  const removed = Number(button.dataset.delListener);
+  state.config.listeners = state.config.listeners.filter((_, index) => index !== removed);
+  renderListenersList();
+});
 
 function addListener(val) {
   const clean = (val || '').trim();
   if (!clean) return;
-  state.config.listeners = state.config.listeners || [];
   if (state.config.listeners.includes(clean)) {
     showToast('该监听地址已存在', 'info');
     return;
   }
-  state.config.listeners.push(clean);
+  state.config.listeners = [...state.config.listeners, clean];
   dom.newListenerInput.value = '';
   renderListenersList();
 }
@@ -871,7 +951,7 @@ dom.presetChips.forEach((chip) => {
 
 // Peers dynamic list
 function renderPeersList() {
-  const peers = state.config.peers || [];
+  const peers = state.config.peers;
   if (peers.length === 0) {
     dom.peersContainer.innerHTML = '<div class="empty-item-placeholder">暂未添加对等中继节点 (可在下方输入公网服务器 URI 添加)</div>';
     return;
@@ -890,26 +970,25 @@ function renderPeersList() {
     `;
     })
     .join('');
-
-  dom.peersContainer.querySelectorAll('[data-del-peer]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const idx = parseInt(btn.dataset.delPeer, 10);
-      state.config.peers.splice(idx, 1);
-      renderPeersList();
-    });
-  });
 }
+
+dom.peersContainer?.addEventListener('click', event => {
+  const button = event.target.closest('[data-del-peer]');
+  if (!button) return;
+  const removed = Number(button.dataset.delPeer);
+  state.config.peers = state.config.peers.filter((_, index) => index !== removed);
+  renderPeersList();
+});
 
 function addPeer(val) {
   const clean = (val || '').trim();
   if (!clean) return;
-  state.config.peers = state.config.peers || [];
   const exists = state.config.peers.some((p) => (typeof p === 'string' ? p === clean : p.uri === clean));
   if (exists) {
     showToast('该对等节点已在列表中', 'info');
     return;
   }
-  state.config.peers.push({ uri: clean });
+  state.config.peers = [...state.config.peers, { uri: clean }];
   dom.newPeerInput.value = '';
   renderPeersList();
 }
@@ -943,26 +1022,25 @@ function renderRouteStrategyStatus(status) {
   }
 }
 
-async function refreshRouteStrategyStatus({ quiet = false } = {}) {
-  if (!dom.routeStrategyOfficialBtn || state.routeStrategyBusy) return;
-  const sequence = ++state.routeStatusSeq;
-  try {
+function refreshRouteStrategyStatus({ quiet = false } = {}) {
+  if (!pageIsVisible() || !dom.routeStrategyOfficialBtn || state.routeStrategyBusy) return;
+  return readRequests.route.run('route', async isCurrent => {
     const result = await runControl('route-strategy-status');
-    if (state.routeStrategyBusy || sequence !== state.routeStatusSeq || !pageIsVisible()) return;
-    if (result.errno !== 0) throw new Error(result.stderr || '状态读取失败');
-    renderRouteStrategyStatus(parseKeyValue(result.stdout));
-  } catch (error) {
-    if (sequence !== state.routeStatusSeq || state.routeStrategyBusy || !pageIsVisible()) return;
+    if (!isCurrent() || !pageIsVisible()) return;
+    if (result.errno === 0) {
+      renderRouteStrategyStatus(parseKeyValue(result.stdout));
+      return;
+    }
     if (dom.routeStrategyBadge) dom.routeStrategyBadge.dataset.state = 'error';
     if (dom.routeStrategyBadgeText) dom.routeStrategyBadgeText.textContent = '读取失败';
-    if (!quiet) showToast(`路由方案读取失败：${String(error)}`, 'error');
-  }
+    if (!quiet) showToast(`路由方案读取失败：${result.stderr || '状态读取失败'}`, 'error');
+  });
 }
 
 async function switchRouteStrategy(strategy) {
   if (state.routeStrategyBusy || strategy === state.routeStrategy) return;
   state.routeStrategyBusy = true;
-  state.routeStatusSeq++;
+  readRequests.route.invalidate();
   dom.routeStrategyOfficialBtn.disabled = true;
   dom.routeStrategyLegacyBtn.disabled = true;
   if (dom.routeStrategyBadge) dom.routeStrategyBadge.dataset.state = 'loading';
@@ -971,9 +1049,10 @@ async function switchRouteStrategy(strategy) {
   try {
     const result = await runControl(`route-strategy-${strategy}`);
     if (result.errno !== 0) throw new Error(result.stderr || result.stdout || '切换失败');
-    renderRouteStrategyStatus(parseKeyValue(result.stdout));
-    showToast('路由方案已切换，EasyTier 已重启', 'success');
-    setTimeout(() => refreshOverviewStatus({ quiet: true, force: true }), 600);
+    const status = parseKeyValue(result.stdout);
+    renderRouteStrategyStatus(status);
+    showToast(status.restarted === '1' ? '路由方案已切换，EasyTier 已重启' : '路由方案已保存，下次启动时生效', 'success');
+    if (status.restarted === '1') refreshAfterServiceChange();
   } catch (error) {
     showToast(`路由方案切换失败：${String(error)}`, 'error');
   } finally {
@@ -1033,29 +1112,27 @@ function renderHotspotAccessStatus(status) {
   }
 }
 
-async function refreshHotspotAccessStatus({ quiet = false } = {}) {
-  if (!dom.hotspotAccessToggle || state.hotspotAccessBusy) return false;
-  const sequence = ++state.hotspotStatusSeq;
-  try {
+function refreshHotspotAccessStatus({ quiet = false } = {}) {
+  if (!pageIsVisible() || !dom.hotspotAccessToggle || state.hotspotAccessBusy) return false;
+  return readRequests.hotspot.run('hotspot', async isCurrent => {
     const result = await runControl('hotspot-access-status');
-    if (state.hotspotAccessBusy || sequence !== state.hotspotStatusSeq || !pageIsVisible()) return false;
-    if (result.errno !== 0) throw new Error(result.stderr || '状态读取失败');
-    renderHotspotAccessStatus(parseKeyValue(result.stdout));
-    return true;
-  } catch (error) {
-    if (sequence !== state.hotspotStatusSeq || state.hotspotAccessBusy) return false;
+    if (!isCurrent() || !pageIsVisible()) return false;
+    if (result.errno === 0) {
+      renderHotspotAccessStatus(parseKeyValue(result.stdout));
+      return true;
+    }
     dom.hotspotAccessToggle.checked = state.hotspotEnabled;
     if (dom.hotspotAccessBadge) dom.hotspotAccessBadge.dataset.state = 'error';
     if (dom.hotspotAccessBadgeText) dom.hotspotAccessBadgeText.textContent = '状态未确认';
-    if (!quiet) showToast(`热点单向访问状态读取失败：${String(error)}`, 'error');
+    if (!quiet) showToast(`热点单向访问状态读取失败：${result.stderr || '状态读取失败'}`, 'error');
     return false;
-  }
+  });
 }
 
 async function runHotspotAccessCommand(command, successText) {
   if (state.hotspotAccessBusy) return;
   state.hotspotAccessBusy = true;
-  state.hotspotStatusSeq++;
+  readRequests.hotspot.invalidate();
   let failed = false;
   if (dom.hotspotAccessToggle) dom.hotspotAccessToggle.disabled = true;
   if (dom.hotspotAccessRefreshBtn) dom.hotspotAccessRefreshBtn.disabled = true;
@@ -1096,11 +1173,9 @@ dom.hotspotAccessReapplyBtn?.addEventListener('click', () => runHotspotAccessCom
 // ==========================================
 
 function getCurrentTomlPayload() {
-  if (state.settingsMode === 'visual') {
-    collectVisualForm();
-    return generateToml(state.config);
-  }
-  return dom.tomlRawEditor.value;
+  if (state.settingsMode === 'toml') return rawEditorSource();
+  if (!state.visualSource) throw new Error('请先读取磁盘配置');
+  return patchVisualDocument(state.visualSource, readVisualFields());
 }
 
 async function runConfigAction(action) {
@@ -1117,8 +1192,19 @@ async function runConfigAction(action) {
   finally { state.configBusy = false; buttons.forEach(button => { if (button) button.disabled = false; }); }
 }
 
+// Only a disk read replaces the whole editor. Keep edits available while
+// validating or saving, and leave route and hotspot controls independent.
+function setConfigReading(reading) {
+  dom.configReadStatus.hidden = !reading;
+  const disabled = reading || !state.settingsLoaded;
+  for (const group of dom.configFields) group.disabled = disabled;
+  dom.viewModeVisualBtn.disabled = disabled;
+  dom.viewModeTomlBtn.disabled = disabled;
+}
+
 function loadSettingsConfig() {
   return readRequests.settings.run('settings', async isCurrent => {
+    setConfigReading(true);
     try {
       const result = await runControl('config-read-b64');
       if (!isCurrent() || !pageIsVisible()) return false;
@@ -1127,18 +1213,16 @@ function loadSettingsConfig() {
       dom.tomlRawEditor.value = tomlContent;
       updateEditorStats();
       state.settingsLoaded = true; // Disk read succeeded, even if syntax needs repair.
-      let config;
-      try { config = parseToml(tomlContent); }
+      state.visualSource = null;
+      try { loadVisualSource(tomlContent); }
       catch (error) { presentSettingsMode('toml'); throw error; }
-      state.config = config;
-      populateVisualForm(config);
-      updateEditorStats();
-      state.settingsLoaded = true;
       hideConfigError();
       return true;
     } catch (error) {
       if (isCurrent()) showConfigError('加载配置失败', String(error));
       return false;
+    } finally {
+      if (isCurrent()) setConfigReading(false);
     }
   });
 }
@@ -1178,7 +1262,8 @@ async function saveConfigAction(andRestart = false) {
     const rRes = await runControl('restart');
     if (rRes.errno === 0) {
       showToast('EasyTier 已重启', 'success');
-      setTimeout(() => { if (state.activeTab === 'tab-settings') switchTab('tab-overview'); }, 800);
+      if (state.activeTab === 'tab-settings' && pageIsVisible()) switchTab('tab-overview', { refresh: false });
+      await refreshAfterServiceChange();
     } else {
       showToast(`重启失败: ${rRes.stderr || '请查看运行日志'}`, 'error');
     }
@@ -1190,7 +1275,7 @@ async function saveConfigAction(andRestart = false) {
 async function backupConfigAction() {
   const result = await runControl('config-backup');
   if (result.errno === 0) {
-    const path = result.stdout.trim().split('\n').at(-1) || 'config.toml.bak';
+    const path = result.stdout.trim().split('\n').pop() || 'config.toml.bak';
     showToast(`已创建备份：${path}`, 'success');
   } else {
     showToast(`备份失败: ${result.stderr || '无法创建备份'}`, 'error');
@@ -1212,24 +1297,22 @@ dom.actionBackup?.addEventListener('click', () => runConfigAction(backupConfigAc
 // Overview & Metrics Polling (Exact Backend Mapping)
 // ==========================================
 
-function updateStatusUI(status, metrics = {}) {
-  const wasManuallyStopped = state.lastStatus?.manual_stop === '1';
+function updateStatusUI(status, metrics = {}, force = false) {
+  const previous = state.lastStatus;
   state.lastStatus = status;
-  state.lastMetrics = metrics;
-  if (wasManuallyStopped !== (status.manual_stop === '1')) syncPollingVisibility();
-  renderServiceMode(status);
+  if (previous.manual_stop !== status.manual_stop) syncPollingVisibility();
+  renderServiceMode(status, previous, force);
 
   const running = status.state === 'running';
   const homePaused = status.home_paused === '1' && status.manual_stop !== '1';
-  if (!running) {
-    readRequests.topology.invalidate();
-    dom.topologyRefreshBtn?.classList.remove('is-spinning');
-    renderTopology([]);
-    state.lastTopologyAt = 0;
-  }
+  updateServiceControls();
+  dom.metricsGrid.hidden = false;
+  dom.metricsGrid.classList.toggle('is-stopped', !running);
+  dom.topologySection.hidden = !running;
+  if (!running || previous.pid !== status.pid) clearTopology();
 
   // Global Header State Pill
-  dom.globalStatePill.dataset.state = running ? 'running' : 'stopped';
+  dom.globalStatePill.dataset.state = running ? 'running' : homePaused ? 'standby' : 'stopped';
   dom.globalStatePill.querySelector('.state-text').textContent = running ? '运行中' : homePaused ? '自动待机' : '已停止';
 
   // Version Badge with clean short formatting
@@ -1242,12 +1325,16 @@ function updateStatusUI(status, metrics = {}) {
   }
 
   // Overview Hero Card
-  dom.heroIconBox.dataset.state = running ? 'running' : 'stopped';
-  dom.heroIconBox.innerHTML = running
-    ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>'
-    : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><line x1="10" y1="15" x2="10" y2="9"/><line x1="14" y1="15" x2="14" y2="9"/></svg>';
-
-  dom.overviewStateHeadline.textContent = running ? 'EasyTier 核心正常运行中' : status.manual_stop === '1' ? '已手动停止 · 全部后台已关闭' : homePaused ? `自动待机 · ${status.home_detection_mode === 'event' ? '已连接可信网络' : '路由器代理可用'}` : 'EasyTier 已停止 (未启动)';
+  const heroState = dom.globalStatePill.dataset.state;
+  if (dom.heroIconBox.dataset.state !== heroState) {
+    dom.heroIconBox.dataset.state = heroState;
+    dom.heroIconBox.innerHTML = running
+      ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>'
+      : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><line x1="10" y1="15" x2="10" y2="9"/><line x1="14" y1="15" x2="14" y2="9"/></svg>';
+  }
+  dom.overviewStateHeadline.textContent = running ? 'EasyTier 核心运行中' : status.manual_stop === '1' ? '已手动停止'
+    : homePaused ? `自动待机 · ${status.home_detection_mode === 'event' ? '已连接可信网络' : '路由器代理可用'}` : 'EasyTier 已停止';
+  dom.metricsStatusBadge.textContent = running ? '每 10 秒更新' : homePaused ? '自动待机' : '核心已停止';
   dom.overviewUpdatedTime.textContent = new Date().toLocaleTimeString();
   dom.overviewFrameworkTag.textContent = status.framework || 'KernelSU';
 
@@ -1266,8 +1353,7 @@ function updateStatusUI(status, metrics = {}) {
   dom.statPid.title = status.pid || '—';
   dom.statTun.textContent = status.tun || '—';
   dom.statTun.title = status.tun || '—';
-  dom.statIp.textContent = status.virtual_ipv4 || '未分配';
-  dom.statIp.title = status.virtual_ipv4 || '未分配';
+  updateVirtualAddress();
   dom.statNetwork.textContent = status.network_name || '—';
   dom.statNetwork.title = status.network_name || '—';
 
@@ -1297,7 +1383,7 @@ function updateStatusUI(status, metrics = {}) {
   const cpuStr = String(cpuPercent).includes('%') ? String(cpuPercent) : `${cpuPercent}%`;
   dom.metricCpu.textContent = cpuStr;
   const cpuNum = parseFloat(cpuPercent) || 0;
-  dom.metricCpuBar.style.width = `${Math.min(100, Math.max(2, cpuNum * 2))}%`;
+  dom.metricCpuBar.style.transform = `scaleX(${Math.min(100, Math.max(0, cpuNum)) / 100})`;
 
   // 2. RSS & VM & Threads & FDs
   const rssKb = parseInt(metrics.rss_kb, 10) || 0;
@@ -1354,6 +1440,15 @@ function updateStatusUI(status, metrics = {}) {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const topologyKindLabels = { local: '本机', gateway: '子网网关', peer: '设备节点', public: '公网中继', subnet: '代理网段', unknown: '信息缺失' };
+const topologyItems = new Map();
+let topologyGraph;
+
+function updateVirtualAddress() {
+  // A DHCP address is reported by the local route, not necessarily the TOML.
+  const address = state.localAddress || state.lastStatus.virtual_ipv4 || '未分配';
+  dom.statIp.textContent = address;
+  dom.statIp.title = address;
+}
 
 function topologyText(value, fallback = '—') {
   const text = String(value ?? '').trim();
@@ -1386,33 +1481,25 @@ function formatNodeConnectionText(node) {
   return node.reported ? `经未知/其他下一跳 ${node.nextHopHostname || node.nextHopIpv4 || '待确认'}` : '未上报完整信息（占位）';
 }
 
+function highlightRoute(id, selected) {
+  let entry = topologyItems.get(id);
+  if (!entry) return;
+  for (const element of [entry.group, entry.card]) {
+    if (!element) continue;
+    element.classList.toggle('is-selected', selected);
+    element.setAttribute('aria-pressed', String(selected));
+  }
+  while (entry?.edge) {
+    entry.edge.classList.toggle('is-path', selected);
+    entry = topologyItems.get(entry.node.displayParentId);
+  }
+}
+
 function showTopologyDetail(node) {
   if (!dom.topologyDetail || !node) return;
+  highlightRoute(state.selectedTopologyNodeId, false);
   state.selectedTopologyNodeId = node.id;
-
-  // Highlight selected node visual in SVG
-  if (dom.topologySvg) {
-    dom.topologySvg.querySelectorAll('.topology-node').forEach((el) => {
-      const selected = el.getAttribute('data-node-id') === node.id;
-      el.classList.toggle('is-selected', selected);
-      el.setAttribute('aria-pressed', String(selected));
-    });
-  }
-
-  const ancestors = new Set();
-  const byId = new Map(state.topologyNodes.map(item => [item.id, item]));
-  for (let cursor = node; cursor && !ancestors.has(cursor.id); cursor = byId.get(cursor.displayParentId)) ancestors.add(cursor.id);
-  dom.topologySvg?.querySelectorAll('.topology-edge').forEach(edge => {
-    edge.classList.toggle('is-path', ancestors.has(edge.dataset.edgeFrom) && ancestors.has(edge.dataset.edgeTo));
-  });
-
-  // Highlight selected card in virtual nodes list
-  if (dom.topologyVirtualNodesList) {
-    dom.topologyVirtualNodesList.querySelectorAll('.topology-node-card').forEach((el) => {
-      el.classList.toggle('is-selected', el.dataset.nodeId === node.id);
-      el.setAttribute('aria-pressed', String(el.dataset.nodeId === node.id));
-    });
-  }
+  highlightRoute(node.id, true);
 
   const title = document.createElement('div');
   title.className = 'topology-detail-title';
@@ -1457,12 +1544,13 @@ function showTopologyDetail(node) {
   dom.topologyDetail.replaceChildren(title, grid);
 }
 
-function renderVirtualNodesList(virtualNodes) {
+function renderVirtualNodesList(virtualNodes, total) {
   if (!dom.topologyVirtualNodesList) return;
   dom.topologyVirtualNodesList.replaceChildren();
 
   if (dom.topologyVirtualCountBadge) {
-    dom.topologyVirtualCountBadge.textContent = `${virtualNodes.length} 个虚拟节点`;
+    dom.topologyVirtualCountBadge.textContent = virtualNodes.length === total
+      ? `${total} 个虚拟节点` : `本页 ${virtualNodes.length} / ${total}`;
   }
 
   if (virtualNodes.length === 0) {
@@ -1539,38 +1627,44 @@ function renderVirtualNodesList(virtualNodes) {
 
     card.append(header, grid);
 
-    const activate = () => {
-      showTopologyDetail(node);
-      dom.topologyVirtualNodesList?.querySelectorAll('.topology-node-card').forEach((c) => {
-        c.classList.toggle('is-selected', c.dataset.nodeId === node.id);
-      });
-    };
-    card.addEventListener('click', activate);
-    card.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        activate();
-      }
-    });
-
+    topologyItems.get(node.id).card = card;
     dom.topologyVirtualNodesList.append(card);
   });
 }
 
 function renderTopology(rawRoutes) {
   if (!dom.topologySvg) return;
-  state.rawTopologyRoutes = Array.isArray(rawRoutes) ? rawRoutes : [];
-  const graph = buildTopologyGraph(state.rawTopologyRoutes, state.topologyFilter);
-  const { nodes, virtualNodes, edges, localNode } = graph;
-  state.topologyNodes = nodes;
+  topologyGraph = buildTopologyGraph(rawRoutes, state.topologyFilter);
+  state.localAddress = topologyGraph.localNode?.ipv4 || '';
+  updateVirtualAddress();
+  renderTopologyPage(dom.topologyPage.selectedIndex);
+}
+
+function renderTopologyPage(requestedPage) {
+  const graph = topologyPage(topologyGraph, requestedPage);
+  const { nodes, virtualNodes, edges, localNode, page, pageCount } = graph;
+  dom.topologyPager.hidden = pageCount === 1;
+  if (dom.topologyPage.options.length !== pageCount) {
+    const options = Array.from({ length: pageCount }, (_, index) => {
+      const option = document.createElement('option');
+      option.textContent = `第 ${index + 1} / ${pageCount} 页`;
+      return option;
+    });
+    dom.topologyPage.replaceChildren(...options);
+  }
+  dom.topologyPage.selectedIndex = page;
+  dom.topologyPrev.disabled = page === 0;
+  dom.topologyNext.disabled = page === pageCount - 1;
+  topologyItems.clear();
+  for (const node of nodes) topologyItems.set(node.id, { node });
   dom.topologySvg.replaceChildren();
   dom.topologySvg.setAttribute('viewBox', `0 0 ${graph.width} ${graph.height}`);
   dom.topologySvg.style.aspectRatio = `${graph.width} / ${graph.height}`;
   dom.topologySvg.setAttribute('aria-label', '本机路由拓扑树；实线为已知路由连接，虚线为折叠或未完整展开的路径');
-  const byId = new Map(nodes.map(node => [node.id, node]));
   edges.forEach(edge => {
-    const from = byId.get(edge.from), to = byId.get(edge.to);
-    if (!from || !to) return;
+    const from = topologyItems.get(edge.from).node;
+    const child = topologyItems.get(edge.to);
+    const to = child.node;
     const path = createSvgElement('path', {
       d: `M ${from.x + 12} ${from.y + from.height} V ${to.y + to.height / 2} H ${to.x}`,
       class: `topology-edge${edge.relay ? ' is-relay' : ''}${edge.folded ? ' is-folded' : ''}${edge.uncertain ? ' is-uncertain' : ''}${edge.subnet ? ' is-subnet' : ''}`,
@@ -1578,6 +1672,7 @@ function renderTopology(rawRoutes) {
       'data-uncertain': String(edge.uncertain),
     });
     const title = createSvgElement('title'); title.textContent = edge.label;
+    child.edge = path;
     path.append(title); dom.topologySvg.append(path);
   });
   for (const node of nodes) {
@@ -1596,9 +1691,11 @@ function renderTopology(rawRoutes) {
     group.append(title, createSvgElement('rect', { width: node.width, height: node.height, rx: 12, class: 'topology-node-box' }));
     group.append(createSvgElement('circle', { cx: 15, cy: 20, r: 4, class: 'topology-node-core' }));
     const name = createSvgElement('text', { x: 27, y: 24, class: 'topology-node-label' });
-    name.textContent = topologyShortLabel(node.hostname, Math.floor((node.width - 44) / 7.6));
+    name.textContent = topologyShortLabel(node.hostname, Math.floor((node.width - 44) / 10.5));
     const address = createSvgElement('text', { x: 15, y: 43, class: 'topology-node-address' });
-    address.textContent = node.kind === 'subnet' ? topologyShortLabel(`网关 ${node.nextHopHostname}`, Math.floor((node.width - 30) / 6.6)) : node.ipv4 || (node.reported ? '无虚拟 IP · 公网节点' : '缺少节点记录 · 仅路径占位');
+    const addressLabel = node.kind === 'subnet' ? `网关 ${node.nextHopHostname}`
+      : node.ipv4 || (node.reported ? '无虚拟 IP · 公网节点' : '缺少节点记录 · 仅路径占位');
+    address.textContent = topologyShortLabel(addressLabel, Math.floor((node.width - 30) / 9.3));
     const meta = createSvgElement('text', { x: 15, y: 61, class: 'topology-node-meta' });
     const connection = node.connectionType === 'local' ? '本机 · 路由观察起点'
       : node.kind === 'subnet' ? '代理网段 · 由上级网关发布'
@@ -1607,13 +1704,9 @@ function renderTopology(rawRoutes) {
       : node.edgeUncertain ? (node.pathLength > 2 ? `${node.pathLength} 跳 · 中间路径未展开` : '路径未确认')
       : `${topologyKindLabels[node.kind]} · ${node.connectionType === 'direct' ? '直连' : '经上级下一跳'}`;
     const latency = node.latency > 0 ? ` · ${Math.round(node.latency)} ms` : '';
-    meta.textContent = topologyShortLabel(connection + latency, Math.floor((node.width - 30) / 6.3));
+    meta.textContent = topologyShortLabel(connection + latency, Math.floor((node.width - 30) / 8.4));
     group.append(name, address, meta);
-    const activate = () => showTopologyDetail(node);
-    group.addEventListener('click', activate);
-    group.addEventListener('keydown', event => {
-      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); activate(); }
-    });
+    topologyItems.get(node.id).group = group;
     dom.topologySvg.append(group);
   }
   const visibleDevices = nodes.filter(n => n.reported);
@@ -1624,71 +1717,149 @@ function renderTopology(rawRoutes) {
   dom.topologySummaryText.textContent = nodes.length
     ? `显示 ${visibleDevices.length}/${graph.reportedCount} 个节点 · ${nodes.filter(n => n.kind === 'subnet').length} 个代理网段${placeholders ? ` · ${placeholders} 个待确认占位` : ''}`
     : 'EasyTier 连接后将在这里显示实际下一跳关系。';
-  renderVirtualNodesList(virtualNodes);
-  const selected = nodes.find(n => n.id === state.selectedTopologyNodeId) || localNode || nodes[0];
+  renderVirtualNodesList(virtualNodes, topologyGraph.virtualNodes.length);
+  const selected = topologyItems.get(state.selectedTopologyNodeId)?.node || localNode || nodes[0];
   if (selected) showTopologyDetail(selected);
   else { state.selectedTopologyNodeId = null; dom.topologyDetail?.replaceChildren(); }
 }
 
+function changeTopologyPage(page) {
+  renderTopologyPage(page);
+  dom.topologyViewport.scrollTop = 0;
+}
+
+dom.topologyPrev.addEventListener('click', () => changeTopologyPage(dom.topologyPage.selectedIndex - 1));
+dom.topologyNext.addEventListener('click', () => changeTopologyPage(dom.topologyPage.selectedIndex + 1));
+dom.topologyPage.addEventListener('change', () => changeTopologyPage(dom.topologyPage.selectedIndex));
+
+function activateTopologyNode(event) {
+  if (event.type === 'keydown' && !['Enter', ' '].includes(event.key)) return;
+  const target = event.target.closest('[data-node-id]');
+  const entry = topologyItems.get(target?.dataset.nodeId);
+  if (!entry) return;
+  event.preventDefault();
+  showTopologyDetail(entry.node);
+}
+
+for (const container of [dom.topologySvg, dom.topologyVirtualNodesList]) {
+  container?.addEventListener('click', activateTopologyNode);
+  container?.addEventListener('keydown', activateTopologyNode);
+}
+
+function clearTopology() {
+  readRequests.topology.invalidate();
+  dom.topologyRefreshBtn?.classList.remove('is-spinning');
+  if (state.topologyJson !== '[]') renderTopology([]);
+  state.topologyJson = '[]';
+  state.lastTopologyAt = 0;
+}
+
 function loadTopology({ quiet = false, force = false } = {}) {
-  if (!dom.topologySvg || !pageIsVisible() || state.lastStatus?.state === 'stopped') return Promise.resolve();
+  if (!dom.topologySvg || !pageIsVisible() || state.activeTab !== 'tab-overview' ||
+      state.lastStatus?.state !== 'running') return Promise.resolve();
   return readRequests.topology.run('topology', async isCurrent => {
     if (!quiet) dom.topologyRefreshBtn?.classList.add('is-spinning');
     try {
       const result = await runControl('topology-json');
       if (!isCurrent() || !pageIsVisible()) return;
       if (result.errno !== 0) throw new Error(result.stderr || '拓扑读取失败');
-      const routes = JSON.parse(result.stdout?.trim() || '[]');
-      if (!Array.isArray(routes)) throw new Error('拓扑数据格式无效');
-      renderTopology(routes);
-      state.lastTopologyAt = Date.now();
+      applyTopologySource(result.stdout);
     } catch (error) {
       if (!isCurrent() || !pageIsVisible()) return;
       if (!quiet) showToast(`拓扑加载失败：${String(error)}`, 'error');
       renderTopology([]);
+      state.topologyJson = null;
+      state.lastTopologyAt = 0;
     } finally {
       if (isCurrent()) dom.topologyRefreshBtn?.classList.remove('is-spinning');
     }
   }, { force });
 }
 
+function applyTopologySource(raw) {
+  const source = raw?.trim() || '[]';
+  if (source !== state.topologyJson) {
+    const routes = JSON.parse(source);
+    if (!Array.isArray(routes)) throw new Error('拓扑数据格式无效');
+    renderTopology(routes);
+    state.topologyJson = source;
+  }
+  state.lastTopologyAt = Date.now();
+}
+
 function parseOverviewSnapshot(stdout) {
-  const values = parseKeyValue(stdout);
+  const separator = '\ntopology_json=';
+  const offset = stdout.indexOf(separator);
+  const values = parseKeyValue(offset < 0 ? stdout : stdout.slice(0, offset));
+  const topology = offset < 0 ? null : stdout.slice(offset + separator.length);
   if (values.schema !== '1' || !['running', 'stopped'].includes(values['status.state'])) throw new Error('概览快照格式无效');
   const status = {}, metrics = {};
   Object.entries(values).forEach(([key, value]) => {
     if (key.startsWith('status.')) status[key.slice(7)] = value;
     else if (key.startsWith('metrics.')) metrics[key.slice(8)] = value;
   });
-  return { status, metrics };
+  return { status, metrics, topology };
 }
 
 function refreshOverviewStatus({ quiet = false, force = false } = {}) {
-  if (!pageIsVisible()) return Promise.resolve();
+  if (!pageIsVisible()) return Promise.resolve(false);
   return readRequests.overview.run('overview', async isCurrent => {
-    if (!quiet) { state.busy = true; document.body.classList.add('is-busy'); }
+    if (!quiet) document.body.classList.add('is-busy');
     try {
-      const result = await runControl('overview');
-      if (!isCurrent() || !pageIsVisible()) return;
+      const previousTopology = state.lastTopologyAt;
+      const includeTopology = state.activeTab === 'tab-overview' && Date.now() - previousTopology >= 60_000;
+      const result = includeTopology ? await runControl('overview', 'with-topology') : await runControl('overview');
+      if (!isCurrent() || !pageIsVisible()) return false;
       if (result.errno !== 0) throw new Error(result.stderr || result.stdout || '概览读取失败');
-      const { status, metrics } = parseOverviewSnapshot(result.stdout);
-      updateStatusUI(status, metrics);
+      const { status, metrics, topology } = parseOverviewSnapshot(result.stdout);
+      updateStatusUI(status, metrics, force);
+      // A newer manual topology read wins. Older modules omit this optional
+      // section, in which case the caller uses the standalone command.
+      if (topology !== null && status.state === 'running' && state.activeTab === 'tab-overview' &&
+          !readRequests.topology.current && (!state.lastTopologyAt || state.lastTopologyAt === previousTopology)) {
+        try { applyTopologySource(topology); }
+        catch { clearTopology(); }
+      }
+      return true;
     } catch (error) {
-      if (!isCurrent() || !pageIsVisible()) return;
-      console.error('refreshOverviewStatus error:', error);
+      if (!isCurrent() || !pageIsVisible()) return false;
+      state.lastStatus = { state: 'unknown', manual_stop: state.lastStatus.manual_stop };
+      clearTopology();
+      dom.metricsGrid.hidden = true;
+      for (const stat of [dom.statIp, dom.statNetwork, dom.statPid, dom.statTun, dom.statRoute, dom.statVpn]) {
+        stat.textContent = '—';
+        stat.title = '—';
+      }
+      dom.topologySection.hidden = true;
+      updateServiceControls();
       dom.globalStatePill.dataset.state = 'error';
       dom.globalStatePill.querySelector('.state-text').textContent = '读取失败';
+      dom.overviewStateHeadline.textContent = '连接状态未确认';
+      dom.heroIconBox.dataset.state = 'error';
+      dom.heroIconBox.textContent = '!';
+      dom.metricsStatusBadge.textContent = '等待刷新';
+      if (!quiet) showToast(`概览读取失败：${error.message}`, 'error');
+      return false;
     } finally {
-      if (isCurrent()) { state.busy = false; document.body.classList.remove('is-busy'); }
+      if (isCurrent()) document.body.classList.remove('is-busy');
     }
   }, { force });
 }
 
+async function refreshAfterServiceChange() {
+  clearTopology();
+  const refreshed = await refreshOverviewStatus({ quiet: true, force: true });
+  if (refreshed && !state.lastTopologyAt) await loadTopology({ quiet: true });
+}
+
 // Global Refresh Button
-dom.globalRefreshBtn?.addEventListener('click', () => {
-  refreshOverviewStatus();
+dom.globalRefreshBtn?.addEventListener('click', async () => {
   if (state.activeTab === 'tab-logs') loadCurrentLogs();
-  showToast('状态已刷新', 'info');
+  if (readRequests.overview.current) return;
+  if (await refreshOverviewStatus()) {
+    if (!state.lastTopologyAt) loadTopology({ quiet: true });
+    showToast('状态已刷新', 'info');
+  }
 });
 
 let serviceModeBusy = false;
@@ -1762,7 +1933,7 @@ function renderHomeNetworks(status) {
   });
 }
 
-function renderServiceMode(status) {
+function renderServiceMode(status, previous, force) {
   if (!modeSelect) return;
   if (!serviceModeDirty && !serviceModeBusy) modeSelect.value = status.service_mode === 'auto' ? 'auto' : 'manual';
   const modeText = status.service_mode === 'auto' ? '自动模式' : '手动模式';
@@ -1779,7 +1950,10 @@ function renderServiceMode(status) {
   document.getElementById('home-detection-status').textContent = status.home_watch_error
     ? `检测异常：${status.home_watch_error}`
     : `${status.home_detection_mode === 'event' ? '已保存：网络变化时检测' : `已保存：每 ${status.home_check_interval || '30'} 秒检测`}。${status.service_mode !== 'auto' || status.manual_stop === '1' ? '下次启动自动模式时生效。' : ''}`;
-  renderHomeNetworks(status);
+  if (force || !previous.state || ['home_networks_b64', 'home_active_id', 'manual_stop', 'home_paused', 'home_detection_mode']
+    .some(key => previous[key] !== status[key])) {
+    renderHomeNetworks(status);
+  }
   if (!homeFieldsLoaded && status.home_configured === '1') {
     if (homeTarget && document.activeElement !== homeTarget && !homeTarget.value) homeTarget.value = status.home_target || '';
     if (homePort && document.activeElement !== homePort) homePort.value = status.home_port || '80';
@@ -1807,7 +1981,7 @@ async function runModeAction(cmd, ...args) {
     serviceModeBusy = false;
     [modeSave, modeSelect, homeLearn, detectionSave, detectionSelect, detectionInterval].forEach(el => { if (el) el.disabled = false; });
     homeNetworkList?.querySelectorAll('button').forEach(el => { el.disabled = false; });
-    await refreshOverviewStatus({ quiet: true, force: true });
+    await refreshAfterServiceChange();
   }
 }
 modeSave?.addEventListener('click', () => {
@@ -1839,6 +2013,15 @@ homeLearn?.addEventListener('click', () => {
 });
 
 // Service Control Buttons
+function updateServiceControls() {
+  const running = state.lastStatus.state === 'running' && state.lastStatus.daemon_pid !== 'stopped';
+  for (const button of dom.controlBtns) {
+    const command = button.dataset.controlCmd;
+    if (command === 'export-log') continue;
+    button.disabled = state.serviceBusy || (command === 'start' && running);
+  }
+}
+
 dom.controlBtns.forEach((btn) => {
   btn.addEventListener('click', async () => {
     const cmd = btn.dataset.controlCmd;
@@ -1849,7 +2032,7 @@ dom.controlBtns.forEach((btn) => {
       const res = await runControl('export-log');
       btn.disabled = false;
       if (res.errno === 0) {
-        const path = res.stdout.trim().split('\n').at(-1);
+        const path = res.stdout.trim().split('\n').pop();
         dom.exportPathText.textContent = path;
         showToast('日志已导出到 Download 目录', 'success');
       } else {
@@ -1871,17 +2054,20 @@ dom.controlBtns.forEach((btn) => {
       if (!ok) return;
     }
 
-    btn.disabled = true;
+    if (state.serviceBusy) return;
+    state.serviceBusy = true;
+    updateServiceControls();
     showToast(`正在执行 ${cmd}…`, 'info');
     const res = await runControl(cmd);
-    btn.disabled = false;
 
     if (res.errno === 0) {
       showToast(`${action ? action.title : cmd} 完成`, 'success');
-      await refreshOverviewStatus({ quiet: true, force: true });
     } else {
       showToast(`执行失败: ${res.stderr || res.stdout || '请检查模块日志'}`, 'error');
     }
+    state.serviceBusy = false;
+    updateServiceControls();
+    await refreshAfterServiceChange();
   });
 });
 
@@ -1901,12 +2087,22 @@ dom.exportResultBox?.addEventListener('click', async () => {
 // Logs Viewer & Syntax Highlighter
 // ==========================================
 
+function logPlaceholder(message) {
+  state.rawLogContent = '';
+  dom.logCopyBtn.disabled = true;
+  dom.logLinesCounter.textContent = '0 行';
+  const placeholder = document.createElement('div');
+  placeholder.className = 'log-placeholder';
+  placeholder.textContent = message;
+  dom.logOutputContainer.replaceChildren(placeholder);
+}
+
 function renderLogsView() {
+  if (!state.rawLogContent) return;
   const lines = state.rawLogContent.split('\n');
-  const kw = state.logFilterKeyword.trim();
-
+  const kw = state.logFilterKeyword;
   const filtered = filterLogLines(lines, kw);
-
+  dom.logCopyBtn.disabled = filtered.length === 0;
   dom.logLinesCounter.textContent = `${filtered.length} / ${lines.length} 行`;
 
   if (filtered.length === 0) {
@@ -1914,7 +2110,7 @@ function renderLogsView() {
     return;
   }
 
-  dom.logOutputContainer.innerHTML = filtered.map((line) => formatLogLine(line, kw)).join('');
+  dom.logOutputContainer.innerHTML = filtered.map(createLogFormatter(kw)).join('');
 }
 
 function loadCurrentLogs({ scrollToBottom = false } = {}) {
@@ -1922,28 +2118,43 @@ function loadCurrentLogs({ scrollToBottom = false } = {}) {
   const target = state.activeLogType, lines = state.logLinesLimit;
   const files = { network: 'network-watch.log', transport: 'transport.log', hotspot: 'hotspot.log', tiernest: 'tiernest.log' };
   const logFile = `${MODDIR}/logs/${files[target] || files.tiernest}`;
-  dom.logActivePath.textContent = logFile;
+  if (dom.logActivePath.textContent !== logFile) {
+    dom.logActivePath.textContent = logFile;
+    logPlaceholder('正在读取日志…');
+  }
   return readRequests.logs.run(`${target}:${lines}`, async isCurrent => {
     const canApply = () => isCurrent() && pageIsVisible() && state.activeTab === 'tab-logs' && state.activeLogType === target && state.logLinesLimit === lines;
     try {
       const result = await safeExec(`tail -n ${lines} "${logFile}" 2>/dev/null`);
       if (!canApply()) return;
-      state.rawLogContent = result.errno !== 0 ? `无法读取日志: ${result.stderr || '日志不存在或无读取权限'}` : result.stdout?.trimEnd() || '暂无日志内容';
-      renderLogsView();
+      if (result.errno !== 0) throw new Error(result.stderr || '日志不存在或无读取权限');
+      const content = result.stdout?.trimEnd();
+      if (!content) {
+        logPlaceholder('暂无日志内容');
+        return true;
+      }
+      if (content !== state.rawLogContent) {
+        state.rawLogContent = content;
+        renderLogsView();
+      }
       if (scrollToBottom) dom.logOutputContainer.scrollTop = dom.logOutputContainer.scrollHeight;
+      return true;
     } catch (error) {
       if (!canApply()) return;
-      state.rawLogContent = `读取日志异常: ${String(error)}`;
-      renderLogsView();
+      logPlaceholder(`无法读取日志，${error.message || String(error)}`);
+      return false;
     }
   });
 }
 
 // Log Tab Controls
 dom.logSegmentedBtns.forEach((btn) => {
+  btn.setAttribute('aria-pressed', String(btn.classList.contains('is-active')));
   btn.addEventListener('click', () => {
-    dom.logSegmentedBtns.forEach((b) => b.classList.remove('is-active'));
-    btn.classList.add('is-active');
+    dom.logSegmentedBtns.forEach(item => {
+      item.classList.toggle('is-active', item === btn);
+      item.setAttribute('aria-pressed', String(item === btn));
+    });
     state.activeLogType = btn.dataset.logTarget;
     loadCurrentLogs({ scrollToBottom: true });
   });
@@ -1954,22 +2165,27 @@ dom.logLinesSelect?.addEventListener('change', () => {
   loadCurrentLogs();
 });
 
-dom.logSearchInput?.addEventListener('input', () => {
-  state.logFilterKeyword = dom.logSearchInput.value;
-  dom.logClearSearchBtn.style.display = state.logFilterKeyword ? 'block' : 'none';
+function applyLogFilter() {
+  const value = dom.logSearchInput.value;
+  dom.logClearSearchBtn.style.display = value ? 'block' : 'none';
+  const keyword = value.trim();
+  if (keyword === state.logFilterKeyword) return;
+  state.logFilterKeyword = keyword;
   renderLogsView();
+}
+
+dom.logSearchInput?.addEventListener('input', event => {
+  if (!event.isComposing) applyLogFilter();
 });
+dom.logSearchInput?.addEventListener('compositionend', applyLogFilter);
 
 dom.logClearSearchBtn?.addEventListener('click', () => {
   dom.logSearchInput.value = '';
-  state.logFilterKeyword = '';
-  dom.logClearSearchBtn.style.display = 'none';
-  renderLogsView();
+  applyLogFilter();
 });
 
-dom.logRefreshBtn?.addEventListener('click', () => {
-  loadCurrentLogs();
-  showToast('日志已刷新', 'info');
+dom.logRefreshBtn?.addEventListener('click', async () => {
+  if (await loadCurrentLogs()) showToast('日志已刷新', 'info');
 });
 
 dom.logScrollBottomBtn?.addEventListener('click', () => {
@@ -1978,9 +2194,12 @@ dom.logScrollBottomBtn?.addEventListener('click', () => {
 
 dom.logCopyBtn?.addEventListener('click', async () => {
   if (!state.rawLogContent) return;
+  const keyword = state.logFilterKeyword;
+  const text = keyword ? filterLogLines(state.rawLogContent.split('\n'), keyword).join('\n') : state.rawLogContent;
+  if (!text) return showToast('没有匹配的日志', 'info');
   try {
-    await navigator.clipboard.writeText(state.rawLogContent);
-    showToast('全部日志已复制到剪贴板', 'success');
+    await navigator.clipboard.writeText(text);
+    showToast(keyword ? '已复制筛选后的日志' : '全部日志已复制到剪贴板', 'success');
   } catch {
     showToast('复制失败，请手动选择复制', 'error');
   }
@@ -1990,27 +2209,35 @@ dom.logAutoRefreshToggle?.addEventListener('change', (e) => {
   state.autoRefreshLog = e.target.checked;
   if (state.autoRefreshLog) {
     showToast('日志自动刷新已开启 (5秒，后台自动暂停)', 'info');
-    startLogPolling();
   } else {
     showToast('日志自动刷新已关闭', 'info');
-    stopLogPolling();
   }
+  syncPollingVisibility();
 });
 
 dom.topologyRefreshBtn?.addEventListener('click', () => loadTopology());
 dom.topologyFilterBtns.forEach((button) => {
   button.addEventListener('click', () => {
     const filter = button.dataset.topologyFilter === 'virtual_only' ? 'virtual_only' : 'all';
+    if (state.topologyFilter === filter) return;
     state.topologyFilter = filter;
-    if (typeof localStorage !== 'undefined') localStorage.setItem('tiernest_topology_filter', filter);
-    dom.topologyFilterBtns.forEach((item) => item.classList.toggle('is-active', item === button));
-    renderTopology(state.rawTopologyRoutes);
+    try { localStorage.setItem('tiernest_topology_filter', filter); } catch { /* Session-only choice. */ }
+    updateTopologyFilter();
+    renderTopology(JSON.parse(state.topologyJson || '[]'));
   });
 });
 
 // ==========================================
 // Initialization
 // ==========================================
+
+function updateTopologyFilter() {
+  dom.topologyFilterBtns.forEach(item => {
+    const selected = item.dataset.topologyFilter === state.topologyFilter;
+    item.classList.toggle('is-active', selected);
+    item.setAttribute('aria-pressed', String(selected));
+  });
+}
 
 async function initializeApp() {
   try {
@@ -2023,11 +2250,8 @@ async function initializeApp() {
   }
 
   // Sync initial button states
-  dom.topologyFilterBtns.forEach((item) => item.classList.toggle('is-active', item.dataset.topologyFilter === state.topologyFilter));
-
-  // Initial load
-  await refreshOverviewStatus();
-  await loadTopology({ quiet: true });
+  updateTopologyFilter();
+  presentSettingsMode(state.settingsMode);
 
   // KernelSU may keep the WebView alive after the shortcut is backgrounded.
   // Pause every shell-backed poll while hidden, then refresh immediately on resume.
@@ -2040,6 +2264,7 @@ async function initializeApp() {
     stopStatusPolling();
     stopLogPolling();
   });
+  if (await refreshOverviewStatus() && !state.lastTopologyAt) await loadTopology({ quiet: true });
 }
 
 initializeApp();

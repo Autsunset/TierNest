@@ -13,14 +13,39 @@ class ModeTopologyTest {
             {"hostname":"missing"}
         ]"""
         val snapshot = NativeSnapshotCodec.decode("""{"alive":true,"peers":$nodes,"rx":1024}""")
-        val peers = PeerCodec.decode(snapshot.peers)
+        val peers = snapshot.peers
         assertEquals(1024L, snapshot.status.rx)
         assertEquals(PeerCodec.decode("""{"routes":$nodes}"""), peers)
         assertEquals(listOf("198.51.100.0/24", "203.0.113.0/24"), peers[0].subnets)
         assertEquals(listOf("tcp", "udp"), peers[0].protocols)
         assertEquals(listOf("192.0.2.0/24"), peers[1].subnets)
         assertTrue(peers.drop(2).all { it.subnets.isEmpty() })
-        assertTrue(PeerCodec.decode(NativeSnapshotCodec.decode("{}").peers).isEmpty())
+        assertTrue(NativeSnapshotCodec.decode("{}").peers.isEmpty())
+    }
+
+    @Test fun legacyNextHopAndArraySubnetsKeepTheirIdentities() {
+        val nodes = PeerCodec.decode("""[
+            {"hostname":"device","next_hop_hostname":"Local","proxy_cidrs":null},
+            {"hostname":"leaf","path_len":2,"next_hop_peer_id":"-","next_hop_ipv4":"-","next_hop_hostname":"gateway",
+             "proxy_cidrs":["192.0.2.0/24"," - ",null,"198.51.100.0/24"]},
+            {"hostname":"gateway","path_len":1,"ipv4":"10.77.0.2/24"}
+        ]""")
+        assertEquals(0, nodes.first().hops)
+        assertTrue(nodes.first().subnets.isEmpty())
+        assertEquals(listOf("192.0.2.0/24", "198.51.100.0/24"), nodes[1].subnets)
+        val rows = TopologyBuilder.build(nodes, "").rows
+        assertEquals(nodes[0], rows.first().node.peer)
+        assertEquals(rows.single { it.node.peer == nodes[2] }.node.key,
+            rows.single { it.node.peer == nodes[1] }.edge?.parent)
+    }
+
+    @Test fun duplicateIdsDoNotMovePeerDetailsToAnotherDevice() {
+        val first = peer("first", "2", 1)
+        val second = first.copy(name = "second", ipv4 = "10.77.0.3")
+        val latest = second.copy(latency = 35.0)
+        assertSame(latest, listOf(first, latest).currentPeer(second))
+        assertNull(listOf(first, first.copy()).currentPeer(second))
+        assertSame(latest, listOf(latest).currentPeer(second))
     }
 
     @Test fun newInstallUsesVpnAndLegacyChoicesRemainRoot() {

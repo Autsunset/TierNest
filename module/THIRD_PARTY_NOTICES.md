@@ -48,7 +48,7 @@ Apache License 2.0. It provides the local KernelSU WebUI-to-root bridge.
 
 ## smol-toml
 
-TierNest WebUI bundles `smol-toml` version 1.8.0 for TOML parsing and
+TierNest WebUI bundles `smol-toml` version 1.9.1 for TOML parsing and
 serialization. It is distributed under the BSD 3-Clause License.
 
 Copyright (c) Squirrel Chat et al., All rights reserved.

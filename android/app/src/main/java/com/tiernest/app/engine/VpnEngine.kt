@@ -9,17 +9,16 @@ import com.tiernest.app.data.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import org.json.JSONArray
 import org.json.JSONObject
 
-data class NativeSnapshot(val status: EngineStatus, val peers: JSONArray = JSONArray(), val failed: Boolean = false)
+data class NativeSnapshot(val status: EngineStatus, val peers: List<Peer> = emptyList(), val failed: Boolean = false)
 
 object NativeSnapshotCodec {
     fun decode(text: String): NativeSnapshot {
         val data = JSONObject(text)
         return NativeSnapshot(EngineStatus(data.optBoolean("alive"), data.optString("cidr"),
             data.optLong("rx").coerceAtLeast(0), data.optLong("tx").coerceAtLeast(0)),
-            data.optJSONArray("peers") ?: JSONArray(), data.optBoolean("failed"))
+            data.optJSONArray("peers")?.let(PeerCodec::decode).orEmpty(), data.optBoolean("failed"))
     }
 }
 
@@ -52,10 +51,9 @@ class VpnEngine(private val context: Context) {
         snapshot.status
     }
 
-    suspend fun peers(): List<Peer> {
-        val peers = mutex.withLock { snapshot.peers }
-        return withContext(Dispatchers.Default) { PeerCodec.decode(peers) }
-    }
+    // Decode once in status() on IO. The service and engine can share the
+    // immutable rows without retaining the intermediate JSON object tree.
+    suspend fun peers(): List<Peer> = mutex.withLock { snapshot.peers }
 
     suspend fun sync(service: VpnService, routes: List<String>) = mutex.withLock {
         withContext(Dispatchers.IO + NonCancellable) {

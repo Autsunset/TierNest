@@ -34,6 +34,12 @@ enum class FormProblem(val message: String) {
 
 class PreparedConfig(val text: String, val form: NetworkForm)
 
+/** Keep the editable source separate from the normalized runtime copy. Permission
+ * callbacks can recheck the saved configuration without parsing on the UI thread. */
+data class ConfigSnapshot(val text: String, val form: NetworkForm?, val issue: String? = null) {
+    fun problem(mode: ConnectionMode): String? = form?.problem(mode)?.message ?: issue
+}
+
 object FeatureOptions {
     // Defaults in the pinned EasyTier easytier-proto/proto/common.proto.
     val defaults = linkedMapOf("enable_encryption" to true, "enable_ipv6" to true,
@@ -69,7 +75,7 @@ object ConfigCodec {
         val result = Toml.parse(text)
         require(!result.hasErrors()) {
             // Parser diagnostics may echo secret values; report positions only.
-            "TOML 格式错误：" + result.errors().joinToString { it.position().toString() }
+            "TOML 格式错误：" + result.errors().joinToString(limit = 3) { it.position().toString() }
         }
         return table(result)
     }
@@ -115,6 +121,20 @@ object ConfigCodec {
 
     fun form(text: String): NetworkForm = form(parse(text))
 
+    fun snapshot(text: String): ConfigSnapshot {
+        // A clean install can display the empty form before loading the TOML
+        // parser. Every edit, including a single extra key, uses the real parser.
+        if (text == template) return ConfigSnapshot(text, NetworkForm())
+        val config = parse(text)
+        // Syntactically valid legacy files may not have table-shaped entries.
+        // Keep the exact document available for repair in the source editor.
+        return try {
+            ConfigSnapshot(text, form(config), runtimeIssue(config))
+        } catch (_: ClassCastException) {
+            ConfigSnapshot(text, null, "节点或共享子网格式异常，请在 TOML 中检查")
+        }
+    }
+
     @Suppress("UNCHECKED_CAST")
     private fun form(config: Map<String, Any>): NetworkForm {
         val identity = config["network_identity"] as? Map<String, Any> ?: emptyMap()
@@ -137,11 +157,16 @@ object ConfigCodec {
         )
     }
 
-    @Suppress("UNCHECKED_CAST")
     fun updateForm(text: String, form: NetworkForm): String {
         val config = parse(text)
         val before = ConfigCodec.form(config)
         if (form == before) return text
+        applyForm(config, before, form)
+        return encode(config)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun applyForm(config: MutableMap<String, Any>, before: NetworkForm, form: NetworkForm) {
         if (form.name != before.name || form.secret != before.secret) {
             val identity = (config["network_identity"] as? Map<String, Any>).orEmpty().toMutableMap()
             if (form.name != before.name) identity["network_name"] = form.name.trim()
@@ -178,45 +203,59 @@ object ConfigCodec {
             if (form.features[key] != before.features[key]) flags[key] = form.features[key] ?: FeatureOptions.defaults.getValue(key)
         }
         if (flags.isNotEmpty()) config["flags"] = flags
-        return encode(config)
     }
 
     @Suppress("UNCHECKED_CAST")
-    fun editEntry(text: String, group: String, old: String, replacement: String?, index: Int = -1): String {
-        require(group in setOf("peer", "proxy_network"))
+    fun editEntry(draft: ConfigDraft, group: String, old: String, replacement: String?, index: Int): PreparedConfig {
+        require(group == "peer" || group == "proxy_network")
         val field = if (group == "peer") "uri" else "cidr"
-        val document = parse(text)
+        val document = parse(draft.document)
+        // Apply pending visual edits to the same parsed document. Encoding and
+        // parsing between these operations used to rebuild every peer twice.
+        val before = draft.documentForm
+        val changed = draft.tab != ConfigTab.SOURCE && before != null && before != draft.form
+        if (changed) applyForm(document, before, draft.form)
         val rows = document[group] as? List<Map<String, Any>> ?: error("原条目已不存在，请重新加载")
         val target = if (index < 0) rows.indexOfFirst { it[field] == old } else index
         require(target in rows.indices && rows[target][field] == old) { "原条目已变化，请重新打开编辑" }
-        if (replacement == old) return text
+        if (!changed && replacement == old) return PreparedConfig(draft.document, before ?: form(document))
         val updated = rows.toMutableList()
         if (replacement == null) updated.removeAt(target)
         else updated[target] = rows[target] + (field to replacement)
         document[group] = updated
-        return encode(document)
+        val text = encode(document)
+        require(text.toByteArray().size <= MAX_BYTES) { "配置不能超过 256 KiB" }
+        return PreparedConfig(text, form(document))
     }
 
     fun effective(text: String, mode: ConnectionMode = ConnectionMode.ROOT, defaultHostname: String? = null): String =
         prepare(text, mode, defaultHostname).text
+
+    private fun runtimeIssue(config: Map<String, Any>): String? {
+        val flags = config["flags"] as? Map<*, *>
+        return when {
+            (config["exit_nodes"] as? List<*>)?.isNotEmpty() == true -> "与 VPN 共存模式不支持出口节点；请先在配置中移除 exit_nodes"
+            "ipv6" in config -> "首版仅管理 IPv4 虚拟路由；暂不支持 ipv6 字段"
+            flags?.get("no_tun") == true -> "App 组网需要 TUN，不能设置 no_tun=true"
+            flags?.get("enable_exit_node") == true -> "共存模式不能启用出口节点"
+            config["hostname"] != null && config["hostname"] !is String -> "设备名称 hostname 必须是字符串"
+            else -> null
+        }
+    }
 
     @Suppress("UNCHECKED_CAST")
     fun prepare(text: String, mode: ConnectionMode, defaultHostname: String?): PreparedConfig {
         val config = parse(text)
         val form = form(config)
         form.problem(mode)?.let { throw IllegalArgumentException(it.message) }
-        require((config["exit_nodes"] as? List<*>)?.isNotEmpty() != true) { "与 VPN 共存模式不支持出口节点；请先在配置中移除 exit_nodes" }
-        require(!config.containsKey("ipv6")) { "首版仅管理 IPv4 虚拟路由；暂不支持 ipv6 字段" }
+        runtimeIssue(config)?.let { throw IllegalArgumentException(it) }
         val flags = (config["flags"] as? Map<String, Any>).orEmpty().toMutableMap()
         // Older module templates used the retired spelling. Translate only the
         // runtime copy; an explicitly configured current spelling takes priority.
         flags.remove("foreign_network_whitelist")?.let { legacy ->
             if (!flags.containsKey("relay_network_whitelist")) flags["relay_network_whitelist"] = legacy
         }
-        require(flags["no_tun"] != true) { "App 组网需要 TUN，不能设置 no_tun=true" }
-        require(flags["enable_exit_node"] != true) { "共存模式不能启用出口节点" }
         // Private runtime copy: importing or upgrading never rewrites source TOML.
-        require(config["hostname"] == null || config["hostname"] is String) { "设备名称 hostname 必须是字符串" }
         if (form.hostname.isBlank() && !defaultHostname.isNullOrBlank()) config["hostname"] = defaultHostname
         flags["dev_name"] = if (mode == ConnectionMode.ROOT) "tiernest0" else ""
         flags["no_tun"] = false
