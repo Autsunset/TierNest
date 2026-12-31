@@ -26,8 +26,8 @@ android {
         applicationId = if (ciSigning) "com.tiernest.app.ci" else "com.tiernest.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 22
-        versionName = "0.2.0-rc12" + if (ciSigning) "-ci" else ""
+        versionCode = 23
+        versionName = "0.2.0-rc13" + if (ciSigning) "-ci" else ""
         buildConfigField("String", "EASYTIER_VERSION", "\"$easyTierVersion\"")
         manifestPlaceholders["appLabel"] = if (ciSigning) "TierNest CI" else "TierNest"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

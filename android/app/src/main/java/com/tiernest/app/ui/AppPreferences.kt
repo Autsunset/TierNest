@@ -220,6 +220,11 @@ enum class PreferencePage(val title: String) {
                         SmallNote("Root 提供可选单向热点共享；当前不支持出口节点和 IPv6 虚拟路由。升级保留原始配置；不兼容的旧设置需要明确选择。")
                     } }
                     item { SettingsCard(padding = 4.dp) {
+                        if (context.packageName == "com.tiernest.app") {
+                            PreferenceRow(Icons.Rounded.Info, "检查更新", "自动测速或手动选择下载源") {
+                                showAppUpdate(context)
+                            }
+                        }
                         PreferenceRow(Icons.Rounded.Code, "TierNest 源码", "源代码、版本与问题反馈 · LGPL-3.0") { openUrl("https://github.com/Autsunset/TierNest") }
                         PreferenceRow(Icons.Rounded.Code, "EasyTier", "上游源码 · LGPL-3.0") {
                             openUrl("https://github.com/EasyTier/EasyTier/tree/v${BuildConfig.EASYTIER_VERSION}")
